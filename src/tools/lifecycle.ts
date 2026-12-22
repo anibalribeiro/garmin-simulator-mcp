@@ -5,7 +5,7 @@ import {
   parseDeviceProfile,
 } from "../metadata/device-parser.js";
 import { getWindowInfo } from "../simulator/bridge.js";
-import { processManager } from "../simulator/process-manager.js";
+import { processManager, type ActiveApp } from "../simulator/process-manager.js";
 import {
   captureAndFormatScreenshot,
   getActiveDeviceId,
@@ -25,6 +25,8 @@ export interface SimulatorStatusResult {
     accessibility: boolean;
   };
   activeDeviceId: string;
+  /** The app this server started, and its first crash line if it crashed. */
+  app: ActiveApp;
   device?: {
     displayName: string;
     resolution: { width: number; height: number };
@@ -62,6 +64,7 @@ export async function getSimulatorStatus(): Promise<SimulatorStatusResult> {
     bounds: windowInfo.bounds,
     permissions: windowInfo.permissions,
     activeDeviceId,
+    app: processManager.activeApp,
   };
 
   if (profile) {

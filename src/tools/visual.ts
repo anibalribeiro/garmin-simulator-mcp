@@ -1,3 +1,4 @@
+import { formatLogEntry } from "../simulator/log-buffer.js";
 import { processManager } from "../simulator/process-manager.js";
 import {
   captureAndFormatScreenshot,
@@ -42,29 +43,33 @@ export async function handleGetScreenshot(args?: {
 /**
  * Tool handler: get_app_logs
  */
-export async function handleGetAppLogs(args?: {
+export async function handleGetAppLogs(args: {
   lines?: number;
   clear?: boolean;
-}): Promise<{
+  after?: number;
+  contains?: string;
+  source?: string;
+  log?: "app" | "build";
+} = {}): Promise<{
   content: McpToolContent[];
   isError?: boolean;
 }> {
   try {
-    const logs = processManager.getLogs({
-      lines: args?.lines,
-      clear: args?.clear,
-    });
+    const log = args.log === "build" ? processManager.buildLogs : processManager.appLogs;
+    const { entries, cursor, lost } = log.read(args);
+    if (args.clear) log.clear();
 
-    const body =
-      logs.length === 0
-        ? "No simulator or app logs recorded."
-        : logs.join("\n");
+    const filtered = args.after !== undefined || args.contains !== undefined || args.source !== undefined;
+    const body = entries.length ? entries.map(formatLogEntry).join("\n")
+      : filtered ? "No matching log lines." : "No simulator or app logs recorded.";
+    const title = args.log === "build" ? "Build Logs" : "Simulator & App Logs";
 
     return {
       content: [
         {
           type: "text",
-          text: `Simulator & App Logs (${logs.length} line${logs.length === 1 ? "" : "s"}):\n\n${body}`,
+          text: `${title} (${entries.length} line${entries.length === 1 ? "" : "s"}):\n\n${body}\n\n` +
+            `${lost ? "Some lines after that cursor are no longer available.\n" : ""}Cursor: ${cursor}`,
         },
       ],
     };

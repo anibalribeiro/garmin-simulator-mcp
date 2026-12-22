@@ -87,7 +87,7 @@ The server exposes 25 tools over stdio. Optional parameters are marked with `?`.
 | Tool | Parameters | Description |
 | :--- | :--- | :--- |
 | `get_screenshot` | `view?: "screen" \| "bezel" \| "annotated"`, `device_id?: string`, `save_path?: string` | Captures the simulator window. `"screen"` crops to watch display (1:1 pixel mapping); `"bezel"` captures the watch frame; `"annotated"` draws button hitboxes and a coordinate grid. |
-| `get_app_logs` | `lines?: number`, `clear?: boolean` | Retrieves console output, `System.println()` logs, and crash stack traces from the running app. |
+| `get_app_logs` | `lines?: number`, `clear?: boolean`, `after?: number`, `contains?: string`, `source?: "stdout" \| "stderr" \| "system"`, `log?: "app" \| "build"` | Retrieves console output, `System.println()` logs, and crash stack traces from the running app, or compiler output with `log: "build"`. Pass the returned `Cursor` as `after` to read only new lines. |
 | `recognize_image_text` | `image_path: string` | Recognizes text in a saved simulator PNG using local macOS Vision or Windows OCR, returning text and normalized bounds. Confidence scores are available only on macOS; Windows requires an installed OCR language pack. |
 
 ### 4. Environment & Menus

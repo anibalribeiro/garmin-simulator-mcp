@@ -5,6 +5,7 @@ import * as os from "node:os";
 import { spawn, execFile, ChildProcess } from "node:child_process";
 import type { GarminSdkPaths } from "../types.js";
 import { killTree, killTreeSync, spawnSdkTool } from "./child-process.js";
+import { formatLogEntry, LineDecoder, LogBuffer } from "./log-buffer.js";
 import { parseUnitTestOutput, type UnitTestSummary } from "./unit-results.js";
 
 export interface BuildProjectOptions {
@@ -61,9 +62,23 @@ export interface GetLogsOptions {
   clear?: boolean;
 }
 
+export interface ActiveApp {
+  running: boolean;
+  prgPath?: string;
+  deviceId?: string;
+  crash?: string;
+}
+
+const CRASH = /Encountered an app crash|Unhandled Exception/i;
+
 export class SimulatorProcessManager {
-  private logs: string[] = [];
-  public readonly maxBufferSize: number;
+  /** What the app and its launcher print. */
+  public readonly appLogs: LogBuffer;
+  /** Compiler output, kept apart so a long build cannot push out app lines. */
+  public readonly buildLogs = new LogBuffer(2_000);
+  /** The first crash line since the last app launch. */
+  public crash?: string;
+  private activePrgPath?: string;
   private currentDeviceId?: string;
   private activeProcess: ChildProcess | null = null;
   private testProcess: ChildProcess | null = null;
@@ -71,52 +86,30 @@ export class SimulatorProcessManager {
   private readonly children = new Set<ChildProcess>();
   private starting: Promise<unknown> = Promise.resolve();
 
-  constructor(maxBufferSize = 500) {
-    this.maxBufferSize = maxBufferSize;
+  constructor(maxBufferSize = 10_000) {
+    this.appLogs = new LogBuffer(maxBufferSize);
   }
 
-  /**
-   * Appends text to the internal log ring buffer.
-   * Splits multiline text into individual lines and timestamps them.
-   */
+  /** Adds text to the app log, one entry per line. */
   public appendLog(source: string, text: string): void {
-    if (!text) return;
-    const lines = text.split(/\r?\n/);
-    for (const rawLine of lines) {
-      const line = rawLine.trimEnd();
-      if (line.length === 0) continue;
-      const timestamp = new Date().toISOString();
-      const formatted = `[${timestamp}] [${source}] ${line}`;
-      this.logs.push(formatted);
-      if (this.logs.length > this.maxBufferSize) {
-        this.logs.splice(0, this.logs.length - this.maxBufferSize);
-      }
-    }
+    this.appLogs.add(source, text);
   }
 
-  /**
-   * Retrieves lines from the ring buffer.
-   * If `lines` is provided, returns the most recent N lines.
-   * If `clear` is true, clears the buffer after retrieving.
-   */
+  /** The newest `lines` app log lines (default all), formatted. `clear` empties the log afterwards. */
   public getLogs(options?: GetLogsOptions): string[] {
-    let result: string[];
-    if (options?.lines !== undefined && options.lines > 0) {
-      result = this.logs.slice(-options.lines);
-    } else {
-      result = [...this.logs];
-    }
-    if (options?.clear) {
-      this.clearLogs();
-    }
+    const result = this.appLogs.read({ lines: options?.lines }).entries.map(formatLogEntry);
+    if (options?.clear) this.clearLogs();
     return result;
   }
 
-  /**
-   * Clears the log ring buffer.
-   */
   public clearLogs(): void {
-    this.logs = [];
+    this.appLogs.clear();
+  }
+
+  /** The app started last by this server, and whether its launcher is still running. */
+  public get activeApp(): ActiveApp {
+    const app = this.activePrgPath === undefined ? {} : { prgPath: this.activePrgPath, deviceId: this.currentDeviceId };
+    return { running: this.isAppRunning(), ...app, ...(this.crash ? { crash: this.crash } : {}) };
   }
 
   /**
@@ -149,6 +142,23 @@ export class SimulatorProcessManager {
     child.once("close", forget);
     child.once("error", forget);
     return child;
+  }
+
+  /** Copies a tool's output into a log line by line. Returns the lines still being written. */
+  private follow(child: ChildProcess, log: LogBuffer, onLine?: (source: "stdout" | "stderr", line: string) => void): () => Array<["stdout" | "stderr", string]> {
+    const streams = (["stdout", "stderr"] as const).map((source) => {
+      const decoder = new LineDecoder();
+      const take = (lines: string[]) => {
+        for (const line of lines) {
+          log.add(source, line);
+          onLine?.(source, line.trimEnd());
+        }
+      };
+      child[source]?.on("data", (chunk: Buffer) => take(decoder.push(chunk)));
+      child[source]?.once("end", () => take(decoder.flush()));
+      return { source, decoder };
+    });
+    return () => streams.map(({ source, decoder }) => [source, decoder.pending.trimEnd()]);
   }
 
   /** Ends every running SDK tool at once. For process exit; use stopActiveApp() otherwise. */
@@ -389,29 +399,28 @@ export class SimulatorProcessManager {
       extraArgs: options.extraArgs,
     });
 
-    this.appendLog("system", `Compiling project: ${sdkPaths.monkeycPath} ${args.join(" ")}`);
+    this.buildLogs.add("system", `Compiling project: ${sdkPaths.monkeycPath} ${args.join(" ")}`);
 
     return new Promise<BuildResult>((resolve) => {
       const child = this.start(sdkPaths.monkeycPath, args, {
         cwd: options.projectDir,
       });
 
+      this.follow(child, this.buildLogs);
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
 
       child.stdout?.on("data", (chunk: Buffer) => {
         stdoutChunks.push(chunk);
-        this.appendLog("stdout", chunk.toString("utf-8"));
       });
 
       child.stderr?.on("data", (chunk: Buffer) => {
         stderrChunks.push(chunk);
-        this.appendLog("stderr", chunk.toString("utf-8"));
       });
 
       child.on("error", (err: Error) => {
         const errorMsg = `Error executing monkeyc: ${err.message}`;
-        this.appendLog("stderr", errorMsg);
+        this.buildLogs.add("stderr", errorMsg);
         resolve({
           success: false,
           exitCode: 1,
@@ -428,9 +437,9 @@ export class SimulatorProcessManager {
         const success = exitCode === 0;
 
         if (success) {
-          this.appendLog("system", `monkeyc build succeeded: ${outputPrgPath}`);
+          this.buildLogs.add("system", `monkeyc build succeeded: ${outputPrgPath}`);
         } else {
-          this.appendLog("system", `monkeyc build failed with exit code ${exitCode}`);
+          this.buildLogs.add("system", `monkeyc build failed with exit code ${exitCode}`);
         }
 
         resolve({
@@ -485,6 +494,7 @@ export class SimulatorProcessManager {
     await this.stopActiveApp();
 
     this.currentDeviceId = options.deviceId;
+    this.crash = undefined;
     const waitMs = options.waitMs ?? 2500;
 
     if (!fs.existsSync(options.prgPath)) {
@@ -511,6 +521,7 @@ export class SimulatorProcessManager {
 
       const child = this.start(sdkPaths.monkeydoPath, args);
       this.activeProcess = child;
+      this.activePrgPath = options.prgPath;
 
       const finish = (launched: boolean, startupConfirmed = false) => {
         if (!settled) {
@@ -534,56 +545,34 @@ export class SimulatorProcessManager {
       };
 
       const waitTimer = setTimeout(() => {
-        // Flush any trailing partial lines before deciding.
-        flushStdout();
-        flushStderr();
+        // A last line without a line break counts too.
+        for (const [source, line] of unfinished()) judge(source, line);
+        if (settled) return;
         // Alive means the OS process has not exited; `killed` only tracks our own kill.
         const alive = this.activeProcess === child && child.exitCode === null && child.signalCode === null;
-        if (fatal) { stopChild(); }
-        this.appendLog("system", alive && !fatal
+        this.appendLog("system", alive
           ? `App startup inferred after ${waitMs}ms (process alive, no fatal output).`
           : `App failed to start within ${waitMs}ms.`);
-        finish(alive && !fatal, false);
+        finish(alive, false);
       }, waitMs);
 
-      // Chunks can split a line. Keep one buffer per stream and flush on close/timeout.
-      let bufferedStdout = "";
-      let bufferedStderr = "";
-      const handleLine = (source: "stdout" | "stderr", line: string) => {
-        const trimmed = line.trimEnd();
-        if (!trimmed || settled) return;
-        initialLogs.push(`[${source}] ${trimmed}`);
-        if (fatalRegex.test(trimmed)) {
-          fatal = trimmed;
-          this.appendLog("stderr", `Fatal launcher output: ${trimmed}`);
+      const judge = (source: "stdout" | "stderr", line: string) => {
+        if (!line) return;
+        // Crashes matter long after startup; the rest only decides whether the app launched.
+        if (this.activeProcess === child && CRASH.test(line)) this.crash ??= line;
+        if (settled) return;
+        initialLogs.push(`[${source}] ${line}`);
+        if (fatalRegex.test(line)) {
+          fatal = line;
+          this.appendLog("stderr", `Fatal launcher output: ${line}`);
           stopChild();
           finish(false);
-        } else if (triggerRegex.test(trimmed)) {
-          this.appendLog("system", `Startup trigger detected: "${trimmed}"`);
+        } else if (triggerRegex.test(line)) {
+          this.appendLog("system", `Startup trigger detected: "${line}"`);
           finish(true, true);
         }
       };
-      const consume = (text: string, which: "out" | "err") => {
-        let buffer = which === "out" ? bufferedStdout + text : bufferedStderr + text;
-        const parts = buffer.split(/\r?\n/);
-        buffer = parts.pop() ?? "";
-        if (which === "out") bufferedStdout = buffer; else bufferedStderr = buffer;
-        for (const part of parts) handleLine(which === "out" ? "stdout" : "stderr", part);
-      };
-      const flushStdout = () => { const line = bufferedStdout; bufferedStdout = ""; handleLine("stdout", line); };
-      const flushStderr = () => { const line = bufferedStderr; bufferedStderr = ""; handleLine("stderr", line); };
-
-      child.stdout?.on("data", (chunk: Buffer) => {
-        const text = chunk.toString("utf-8");
-        this.appendLog("stdout", text);
-        consume(text, "out");
-      });
-
-      child.stderr?.on("data", (chunk: Buffer) => {
-        const text = chunk.toString("utf-8");
-        this.appendLog("stderr", text);
-        consume(text, "err");
-      });
+      const unfinished = this.follow(child, this.appLogs, judge);
 
       child.on("error", (err: Error) => {
         const errorMsg = `Failed to spawn monkeydo: ${err.message}`;
@@ -611,6 +600,7 @@ export class SimulatorProcessManager {
    * Ends the app's launcher and any running unit tests, including everything they started.
    */
   public async stopActiveApp(): Promise<{ stopped: boolean }> {
+    this.activePrgPath = undefined;
     const running = [this.activeProcess, this.testProcess].filter((child) => child !== null);
     this.activeProcess = null;
     this.testProcess = null;
@@ -649,6 +639,7 @@ export class SimulatorProcessManager {
       const child = this.start(sdkPaths.monkeydoPath, args);
 
       this.testProcess = child;
+      this.follow(child, this.appLogs);
 
       const finish = (result: RunUnitTestsResult) => {
         if (!settled) {
@@ -679,12 +670,10 @@ export class SimulatorProcessManager {
 
       child.stdout?.on("data", (chunk: Buffer) => {
         stdoutChunks.push(chunk);
-        this.appendLog("stdout", chunk.toString("utf-8"));
       });
 
       child.stderr?.on("data", (chunk: Buffer) => {
         stderrChunks.push(chunk);
-        this.appendLog("stderr", chunk.toString("utf-8"));
       });
 
       child.on("error", (err: Error) => {

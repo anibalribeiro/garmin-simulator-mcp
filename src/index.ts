@@ -470,6 +470,13 @@ export function createServer(): McpServer {
         .describe(
           "Whether to clear the log buffer after reading (default: false)"
         ),
+      after: z.number().int().min(0).optional()
+        .describe("Only lines newer than the `Cursor` an earlier call returned"),
+      contains: z.string().optional().describe("Only lines containing this text, ignoring case"),
+      source: z.enum(["stdout", "stderr", "system"]).optional()
+        .describe("Only lines from this source; `system` is this server's own notes"),
+      log: z.enum(["app", "build"]).optional()
+        .describe("`app` (default) for the running app, `build` for compiler output"),
     },
     async (args) => handleGetAppLogs(args)
   );

@@ -129,7 +129,7 @@ async function run() {
     console.log("PASS lists menus with their state and reads presses back");
 
     const memory = await pressMenu(["File", "View Memory"], undefined, bridge);
-    assert.deepEqual(memory.dialogs.map(({ title, text }) => ({ title, text })), [{ title: "Active Memory", text: ["Peak Memory: 13.6kB"] }]);
+    assert.deepEqual(memory.dialogs.map(({ title, text }) => ({ title, text })), [{ title: "Active Memory", text: ["Peak Memory: 13.6kB"] }], JSON.stringify(memory.dialogs[0]?.node));
     assert.equal((await bridge(["window-info"])).title, before.title, "an extra window must not be taken for the watch");
     await closeDialog(memory.dialogs[0], bridge);
     assert.deepEqual(await listDialogs(bridge), []);

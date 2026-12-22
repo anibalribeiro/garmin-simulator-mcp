@@ -42,6 +42,15 @@ test("stop_app still ends the launcher when a dialog blocks the menu, and says s
   assert.equal(manager.isAppRunning(), false);
 });
 
+test("stop_app also explains itself when the dialog disables Kill App", async () => {
+  const { manager, fake } = await running();
+  fake.find("File", "Kill App").enabled = false;
+  fake.dialogs = [warning("", "Simulation Warning!")];
+  const result = await stopApp(manager, fake.run);
+  assert.equal(result.appClosed, false);
+  assert.match(result.note ?? "", /still.*on the watch.*Simulation Warning!/s);
+});
+
 test("stop_app without a simulator only ends the launcher", async () => {
   const { manager } = await running();
   const gone = async () => ({ ok: false, error: "Connect IQ simulator is not running" });
@@ -59,6 +68,16 @@ test("trigger_menu_action reports the result and open dialogs", async () => {
   assert.match(text(await handleTriggerMenuAction({ menu_path: ["Simulation", "Activity Data"], capture_after: false }, fake.run)), /Open dialogs: "Warning": Luminance/);
   const missing = await handleTriggerMenuAction({ menu_path: ["Settings", "Nope"], capture_after: false }, fake.run);
   assert.equal(missing.isError, true);
+});
+
+test("trigger_menu_action says when a dialog opened instead of the change showing", async () => {
+  const fake = new FakeSimulator(REAL_MENU.map((entry) => ({ ...entry })));
+  const metric = fake.find("Settings", "Units Display", "Metric");
+  metric.kind = "command";
+  metric.onPress = () => { fake.dialogs = [warning("", "Simulation Warning!")]; };
+  const said = text(await handleTriggerMenuAction({ menu_path: ["Settings", "Units Display", "Metric"], capture_after: false }, fake.run));
+  assert.match(said, /A dialog is open.*Simulation Warning!/s);
+  assert.doesNotMatch(said, /no check mark/);
 });
 
 test("set_glance_mode reads the current mode from the menu", async () => {

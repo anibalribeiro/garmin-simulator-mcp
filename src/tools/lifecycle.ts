@@ -434,7 +434,8 @@ export async function stopApp(
   run: Native = runBridgeCommand
 ): Promise<StopResult> {
   const busy = manager.isBusy();
-  const killApp = (await listMenu(run).catch(() => [])).find((item) => item.path.join(">") === "File>Kill App" && item.enabled);
+  const menu = await listMenu(run).catch(() => undefined); // Fails when the simulator is not running.
+  const killApp = menu?.find((item) => item.path.join(">") === "File>Kill App" && item.enabled);
   let appClosed = false;
   if (killApp) {
     await run(["menu", "--path", ...killApp.path]);
@@ -442,11 +443,12 @@ export async function stopApp(
   }
   await manager.stopActiveApp();
   const result: StopResult = { stopped: busy, launcherStopped: busy, appClosed };
-  if (killApp && !appClosed) {
+  if (busy && menu && !appClosed) {
     const dialogs = await listDialogs(run).catch(() => []);
-    result.note = busy
-      ? `The app may still be on the watch.${dialogs.length ? ` This dialog is open and may block the menu: ${dialogs.map(describeDialog).join("; ")}.` : ""}`
-      : "This server had started no app. File > Kill App was pressed, in case another one was running.";
+    result.note = "The app may still be on the watch." +
+      (dialogs.length ? ` This dialog is open and may block the menu: ${dialogs.map(describeDialog).join("; ")}.` : "");
+  } else if (killApp && !busy) {
+    result.note = "This server had started no app. File > Kill App was pressed, in case another one was running.";
   }
   return result;
 }

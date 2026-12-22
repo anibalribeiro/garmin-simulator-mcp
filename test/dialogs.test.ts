@@ -11,11 +11,27 @@ test("listDialogs returns each window with its text, without button titles", asy
     { title: "Warning", text: ["Luminance exceeds 10%"] }, { title: "", text: ["Untitled"] }]);
 });
 
+test("a text with an empty value still counts by its title, as on Windows", async () => {
+  const fake = new FakeSimulator([]);
+  fake.dialogs = [{ path: [0], AXRole: "ControlType.Window", AXTitle: "Memory", children: [{ path: [0, 0], AXRole: "ControlType.Text", AXTitle: "Peak Memory", AXValue: "" }] }];
+  assert.deepEqual((await listDialogs(fake.run))[0].text, ["Peak Memory"]);
+});
+
 test("closeDialog closes the window it was given", async () => {
   const fake = new FakeSimulator([]);
   fake.dialogs = [warning("First", "a"), warning("Second", "b", 1)];
   await closeDialog((await listDialogs(fake.run))[1], fake.run);
   assert.deepEqual((await listDialogs(fake.run)).map((dialog) => dialog.title), ["First"]);
+});
+
+test("dialogs from one list can be closed one after another", async () => {
+  const fake = new FakeSimulator([]);
+  fake.dialogs = [warning("", "Warning!"), warning("Heat Map", "Luminance Usage: 18.17%", 1), warning("Memory", "x", 2)];
+  const listed = await listDialogs(fake.run);
+  // The heat map keeps updating its text while open.
+  fake.dialogs[1].children![0].AXValue = "Luminance Usage: 18.20%";
+  for (const dialog of listed.slice(0, 2)) await closeDialog(dialog, fake.run);
+  assert.deepEqual((await listDialogs(fake.run)).map((dialog) => dialog.title), ["Memory"]);
 });
 
 test("closeDialog fails when the window stays open", async () => {

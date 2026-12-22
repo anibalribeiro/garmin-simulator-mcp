@@ -56,7 +56,7 @@ export class FakeSimulator {
       case "ui-action": {
         const node = this.at(args[1]);
         if (args[2] === "close") {
-          this.dialogs = this.dialogs.filter((dialog) => dialog !== node);
+          this.dialogs = this.dialogs.filter((dialog) => dialog !== node).map((dialog, index) => renumber(dialog, index));
           return { ok: true };
         }
         this.onAction(node, args[2], args[3]);
@@ -66,6 +66,9 @@ export class FakeSimulator {
     }
   };
 }
+
+const renumber = (node: UiNode, index: number): UiNode =>
+  ({ ...node, path: [index, ...node.path.slice(1)], children: node.children?.map((child) => renumber(child, index)) });
 
 /** A window whose text sits in one static text, like the simulator's warnings. */
 export function warning(title: string, text: string, index = 0): UiNode {

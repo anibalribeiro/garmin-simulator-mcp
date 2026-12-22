@@ -556,7 +556,6 @@ func handleDialogs() {
 
 /// Leaves a window without applying it: its close button, else Cancel, else its only way out.
 func closeWindow(_ window: AXUIElement) -> AXError {
-    if isMainWindow(window) { return .illegalArgument }
     for name in [kAXCloseButtonAttribute, kAXCancelButtonAttribute] {
         if let button = axAttribute(window, name as String) { return AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) }
     }
@@ -585,6 +584,8 @@ func handleUIAction(args: [String]) {
     case "select": result = AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
     case "focus": result = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     case "set" where args.count == 3: result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, args[2] as CFString)
+    case "close" where isMainWindow(element):
+        printJSON(["ok": false, "error": "That is the simulator itself; use terminate_simulator."]); return
     case "close": result = closeWindow(element)
     case "AXPress", "AXConfirm", "AXIncrement", "AXDecrement": result = AXUIElementPerformAction(element, args[1] as CFString)
     default: printJSON(["ok": false, "error": "Unsupported action"]); return

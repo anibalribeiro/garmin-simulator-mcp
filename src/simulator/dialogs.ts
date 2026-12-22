@@ -41,7 +41,7 @@ const isText = (node: UiNode) => node.AXRole === "AXStaticText" || node.AXRole =
 export function dialogText(node: UiNode): string[] {
   return (node.children ?? []).flatMap((child) => {
     if (isWindow(child)) return [];
-    const text = isText(child) ? String(child.AXValue ?? child.AXTitle ?? "").trim() : "";
+    const text = isText(child) ? String(child.AXValue || child.AXTitle || "").trim() : "";
     return [...(text ? [text] : []), ...dialogText(child)];
   });
 }
@@ -58,13 +58,15 @@ export function describeDialog({ title, text }: SimulatorDialog): string {
 
 /** Closes a dialog without applying anything, and makes sure it is gone. */
 export async function closeDialog(dialog: SimulatorDialog, run: Native = runBridgeCommand): Promise<void> {
-  // Paths shift when a window closes, so count windows that look the same.
-  const same = async () => (await listDialogs(run)).filter((other) => describeDialog(other) === describeDialog(dialog)).length;
-  const before = await same();
-  if (!before) return;
-  await native(run, ["ui-action", dialog.node.path.join("."), "close"]);
+  // Paths shift when any window closes, so look it up again. Its title identifies it, as its
+  // text may keep changing; an untitled warning is identified by what it says.
+  const identity = (other: SimulatorDialog) => other.title || other.text.join("\n");
+  const same = async () => (await listDialogs(run)).filter((other) => identity(other) === identity(dialog));
+  const [current, ...others] = await same();
+  if (!current) return;
+  await native(run, ["ui-action", current.node.path.join("."), "close"]);
   for (let i = 0; i < 20; i++) {
-    if ((await same()) < before) return;
+    if ((await same()).length <= others.length) return;
     await sleep(100);
   }
   throw new Error(`The dialog did not close: ${describeDialog(dialog)}.`);

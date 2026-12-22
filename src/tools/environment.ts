@@ -9,7 +9,7 @@ import {
 /** Presses a menu item and describes what came of it. */
 async function pressAndDescribe(path: string[], run: Native, expect?: { checked: boolean }): Promise<string> {
   const { item, verified, dialogs } = await pressMenu(path, expect, run);
-  const outcome = item.checked ? "; it is now selected." : verified ? "; it took effect."
+  const outcome = item.checked ? "; it is now selected." : verified ? "; it took effect." : dialogs.length > 0 ? ". A dialog is open, so check the result."
     : ". It has no check mark, so nothing on screen confirms the result.";
   return `Pressed "${item.path.join(" > ")}"${outcome}` +
     (dialogs.length ? ` Open dialogs: ${dialogs.map(describeDialog).join("; ")}.` : "");

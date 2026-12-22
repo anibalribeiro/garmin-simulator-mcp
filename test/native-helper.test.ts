@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { test } from "node:test";
-import { getBridgeBinaryPath, helperCommand } from "../src/simulator/bridge.js";
+import { mock, test } from "node:test";
+import { createBridge, getBridgeBinaryPath, helperCommand } from "../src/simulator/bridge.js";
 import { NativeHelper } from "../src/simulator/native-helper.js";
 
 // Speaks the helper protocol: one base64 JSON line per request and per response.
@@ -11,7 +11,7 @@ const FAKE = `
   readline.createInterface({ input: process.stdin }).on("line", (line) => {
     const { id, args, simulatorPath } = JSON.parse(Buffer.from(line, "base64").toString("utf8"));
     if (args[0] === "exit") { console.error("fake helper crashed"); process.exit(3); }
-    if (args[0] === "silent") return;
+    if (args.includes("silent")) return;
     if (args[0] === "noise") { console.log("not base64 json"); reply(id + 100, "someone else's"); }
     setTimeout(() => reply(id, { pid: process.pid, args, simulatorPath }), args[0] === "slow" ? 150 : 0);
   }).on("close", () => process.exit());`;
@@ -57,6 +57,27 @@ test("a silent helper times out and is replaced", async () => {
   for (let i = 0; i < 40 && alive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal(alive(pid), false);
   helper.dispose();
+});
+
+test("reading text has its own process, so nothing waits while its model loads", async () => {
+  const started: ReturnType<typeof spawn>[] = [];
+  const run = createBridge(() => { const child = spawn(process.execPath, ["-e", FAKE]); started.push(child); return child; }, () => undefined);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const reading = run(["ocr", "silent"]);
+    let ended: Error | undefined;
+    reading.catch((error) => { ended = error; });
+    assert.ok((await run(["window-info"])).pid, "answered while the text is still being read");
+    mock.timers.tick(60_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(ended, undefined, "the first load can take 25 seconds on macOS");
+    mock.timers.tick(60_000);
+    await assert.rejects(reading, /timed out.*ocr/);
+    assert.equal(started.length, 2);
+  } finally {
+    mock.timers.reset();
+    for (const child of started) child.kill();
+  }
 });
 
 test("a helper that cannot start says why", async () => {

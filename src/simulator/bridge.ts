@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs";
 import path from "node:path";
@@ -42,18 +42,22 @@ export function helperCommand(): [string, string[]] {
   return [binary, ["serve"]];
 }
 
-const helper = new NativeHelper(() => {
-  const [command, args] = helperCommand();
-  return spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-});
+/**
+ * Runs native commands in long-lived helpers. Reading text gets a helper of its own: macOS can take
+ * 25 seconds to prepare its model the first time, and starts over if it is stopped before that ends.
+ */
+export function createBridge(start: () => ChildProcess, simulatorPath: () => string | undefined): (args: string[], timeoutMs?: number) => Promise<any> {
+  const helper = new NativeHelper(start), textReader = new NativeHelper(start);
+  return async (args, timeoutMs) => args[0] === "ocr"
+    ? textReader.call(args, timeoutMs ?? 90_000)
+    : helper.call(args, timeoutMs ?? 15_000, simulatorPath());
+}
 
 /** Runs one native command. Failures inside it come back as `{ ok: false, error }`. */
-export async function runBridgeCommand(args: string[], timeoutMs = 15_000): Promise<any> {
-  // Text recognition reads a file and needs no simulator.
-  const simulatorPath = process.platform === "win32" && args[0] !== "ocr"
-    ? fs.realpathSync(locateGarminSdk().simulatorAppPath) : undefined;
-  return helper.call(args, timeoutMs, simulatorPath);
-}
+export const runBridgeCommand = createBridge(() => {
+  const [command, args] = helperCommand();
+  return spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+}, () => process.platform === "win32" ? fs.realpathSync(locateGarminSdk().simulatorAppPath) : undefined);
 
 /**
  * Computes the client canvas origin inside the simulator window frame.

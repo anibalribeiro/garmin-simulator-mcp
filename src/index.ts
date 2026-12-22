@@ -583,7 +583,7 @@ export function createServer(session: Session = defaultSession): McpServer {
     "run_test_scenario",
     "Run steps and assertions in order, stopping at the first failure. Saves a report, the app's log and pictures. " +
       "A step is {action, ...arguments}: a tool of that name with its own arguments, or wait {ms}, assert_logs {contains}, assert_no_errors {}, " +
-      "assert_text {contains} (reads the screen), assert_memory_below {kb} (peak). Logs count from the start of the scenario.",
+      "assert_text {contains} (reads the screen; the first time can take half a minute on macOS), assert_memory_below {kb} (peak). Logs count from the start of the scenario.",
     {
       name: z.string().min(1).max(200),
       steps: z.array(scenarioStep).min(1).max(100)
@@ -672,7 +672,7 @@ export function createServer(session: Session = defaultSession): McpServer {
       if (!result.isError) session.lock.release();
       return result;
     }, { destructiveHint: true });
-  tool("read", "recognize_image_text", "Recognize text in a saved simulator PNG using on-device OCR. Returns text and normalized bounds; confidence is available on macOS. OCR is evidence, not a replacement for storage assertions.",
+  tool("read", "recognize_image_text", "Recognize text in a saved simulator PNG using on-device OCR. Returns text and normalized bounds; confidence is available on macOS. OCR is evidence, not a replacement for storage assertions. On macOS the first call can take half a minute while the system loads its model.",
     { image_path: z.string() },
     async ({ image_path }) => testingResult(() => runBridgeCommand(["ocr", image_path])));
   tool("simulator", "close_storage_editor", "Close the simulator's persistent-storage editor and verify the window is gone. Safe when already closed.",

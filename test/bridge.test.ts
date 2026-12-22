@@ -13,9 +13,12 @@ import {
   processSimulatorScreenshot
 } from "../src/simulator/image-processor.js";
 import type { DeviceProfile, Rect } from "../src/types.js";
+import { createSdkRoot } from "./support/sdk-root.js";
 
 async function runTests() {
   console.log("=== Running Garmin Emulator Bridge & Image Pipeline Tests ===");
+  const sdkRoot = await createSdkRoot();
+  process.env.GARMIN_CONNECTIQ_ROOT = sdkRoot.root;
 
   // -------------------------------------------------------------
   // Test 1: macos-bridge window-info CLI execution
@@ -299,6 +302,7 @@ async function runTests() {
   }
 
   console.log("\n========================================================");
+  await sdkRoot.cleanup();
   console.log("All Garmin Emulator Bridge & Image Tests PASSED successfully!");
   console.log("========================================================");
 }

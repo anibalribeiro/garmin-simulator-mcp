@@ -14,8 +14,11 @@ import {
 } from "../src/tools/lifecycle.js";
 import { handleGetAppLogs } from "../src/tools/visual.js";
 import { processManager } from "../src/simulator/process-manager.js";
+import { createSdkRoot } from "./support/sdk-root.js";
 
 async function runToolsTests() {
+  const sdkRoot = await createSdkRoot();
+  process.env.GARMIN_CONNECTIQ_ROOT = sdkRoot.root;
   console.log("=== Running Garmin Emulator MCP Tools Tests ===");
 
   // 1. Test createServer registration
@@ -27,20 +30,20 @@ async function runToolsTests() {
   // 2. Test shared active device resolution
   console.log("\n[Test 2] Testing device resolution & manual override...");
   const initialDevice = getActiveDeviceId();
-  assert.ok(initialDevice, "Should have a non-empty default device ID");
+  assert.strictEqual(initialDevice, "testround", "Should fall back to the simulator's last used device");
 
-  setManualActiveDeviceId("venu3");
-  assert.strictEqual(getActiveDeviceId(), "venu3");
+  setManualActiveDeviceId("testsquare");
+  assert.strictEqual(getActiveDeviceId(), "testsquare");
 
-  const venuProfile = resolveActiveDeviceProfile();
-  assert.strictEqual(venuProfile.deviceId, "venu3");
-  assert.strictEqual(venuProfile.display.location.width, 454);
-  assert.strictEqual(venuProfile.display.location.height, 454);
+  const squareProfile = resolveActiveDeviceProfile();
+  assert.strictEqual(squareProfile.deviceId, "testsquare");
+  assert.strictEqual(squareProfile.display.location.width, 240);
+  assert.strictEqual(squareProfile.display.location.height, 240);
 
-  // Reset to fenix847mm
-  setManualActiveDeviceId("fenix847mm");
-  const fenixProfile = resolveActiveDeviceProfile();
-  assert.strictEqual(fenixProfile.deviceId, "fenix847mm");
+  // Reset to testround
+  setManualActiveDeviceId("testround");
+  const roundProfile = resolveActiveDeviceProfile();
+  assert.strictEqual(roundProfile.deviceId, "testround");
   console.log("✓ Test 2 passed: Device resolution and profile parsing verified.");
 
   // 3. Test coordinate translation helpers
@@ -48,16 +51,16 @@ async function runToolsTests() {
   const windowBounds = { x: 100, y: 100, width: 713, height: 977 };
   // Bezel is 713x921, window is 713x977 -> origin is (0, 28)
   const bezelPt = { x: 50, y: 50 };
-  const screenPt = bezelPointToScreenPoint(bezelPt, windowBounds, fenixProfile);
+  const screenPt = bezelPointToScreenPoint(bezelPt, windowBounds, roundProfile);
   // screenPt.x = 100 + 0 + 50 = 150
   // screenPt.y = 100 + 28 + 50 = 178
   assert.deepStrictEqual(screenPt, { x: 150, y: 178 });
-  assert.deepStrictEqual(bezelPointToScreenPoint(bezelPt, { x: 100, y: 100, width: 912, height: 1200 }, fenixProfile, { x: 10, y: 64 }, 1.25), { x: 173, y: 227 });
-  assert.deepStrictEqual(bezelPointToScreenPoint(bezelPt, { x: 100, y: 100, width: 1500, height: 1500 }, fenixProfile, { x: 10, y: 64 }, 1.25), { x: 173, y: 227 });
+  assert.deepStrictEqual(bezelPointToScreenPoint(bezelPt, { x: 100, y: 100, width: 912, height: 1200 }, roundProfile, { x: 10, y: 64 }, 1.25), { x: 173, y: 227 });
+  assert.deepStrictEqual(bezelPointToScreenPoint(bezelPt, { x: 100, y: 100, width: 1500, height: 1500 }, roundProfile, { x: 10, y: 64 }, 1.25), { x: 173, y: 227 });
 
-  // Watch point: fenix847mm display.location is (134, 221)
+  // Watch point: testround display.location is (134, 221)
   const watchPt = { x: 10, y: 20 };
-  const watchScreenPt = watchPointToScreenPoint(watchPt, windowBounds, fenixProfile);
+  const watchScreenPt = watchPointToScreenPoint(watchPt, windowBounds, roundProfile);
   // watchScreenPt.x = 100 + 0 + 134 + 10 = 244
   // watchScreenPt.y = 100 + 28 + 221 + 20 = 369
   assert.deepStrictEqual(watchScreenPt, { x: 244, y: 369 });
@@ -65,23 +68,23 @@ async function runToolsTests() {
 
   // 4. Test lifecycle handlers: list_devices, set_active_device, simulator_status
   console.log("\n[Test 4] Testing lifecycle tool handlers...");
-  const listRes = await handleListDevices({ query: "fenix8" });
+  const listRes = await handleListDevices({ query: "round" });
   assert.strictEqual(listRes.isError, undefined);
   const parsedList = JSON.parse((listRes.content[0] as any).text);
-  assert.ok(parsedList.total >= 1, "Should find at least 1 fenix8 device");
-  assert.ok(parsedList.devices.some((d: any) => d.deviceId === "fenix847mm"));
+  assert.ok(parsedList.total >= 1, "Should find the round device");
+  assert.ok(parsedList.devices.some((d: any) => d.deviceId === "testround"));
 
-  const setActiveRes = await handleSetActiveDevice({ device_id: "fenix847mm" });
+  const setActiveRes = await handleSetActiveDevice({ device_id: "testround" });
   assert.strictEqual(setActiveRes.isError, undefined);
   const parsedActive = JSON.parse((setActiveRes.content[0] as any).text);
-  assert.strictEqual(parsedActive.activeDeviceId, "fenix847mm");
+  assert.strictEqual(parsedActive.activeDeviceId, "testround");
 
   const statusRes = await handleSimulatorStatus();
   assert.strictEqual(statusRes.isError, undefined);
   const parsedStatus = JSON.parse((statusRes.content[0] as any).text);
   assert.strictEqual(typeof parsedStatus.running, "boolean");
   assert.strictEqual(typeof parsedStatus.port1234Open, "boolean");
-  assert.strictEqual(parsedStatus.activeDeviceId, "fenix847mm");
+  assert.strictEqual(parsedStatus.activeDeviceId, "testround");
   console.log("✓ Test 4 passed: list_devices, set_active_device, and simulator_status verified.");
 
   // 5. Test log retrieval handler
@@ -96,6 +99,7 @@ async function runToolsTests() {
   console.log("✓ Test 5 passed: get_app_logs verified.");
 
   console.log("\n========================================================");
+  await sdkRoot.cleanup();
   console.log("All Garmin Emulator MCP Tools Tests PASSED successfully!");
   console.log("========================================================");
 }

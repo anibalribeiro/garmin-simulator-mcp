@@ -31,3 +31,9 @@ test("an unreadable title falls back to the active device", () => {
   assert.equal(resolveDeviceOnScreen({}).profile.deviceId, "testround");
   assert.equal(resolveDeviceOnScreen({ title: "Something else" }, "testsquare").profile.deviceId, "testsquare");
 });
+
+test("a simulator with no watch loaded says so", () => {
+  const { profile, note } = resolveDeviceOnScreen({ title: "CIQ Simulator" }, "testround");
+  assert.equal(profile.deviceId, "testround");
+  assert.match(note ?? "", /shows no watch yet/);
+});

@@ -61,7 +61,13 @@ export function resolveDeviceOnScreen(
 ): { profile: DeviceProfile; note?: string } {
   const onScreen = deviceFromWindowTitle(window.title);
   const wanted = requested ?? activeDeviceId;
-  if (!onScreen || onScreen === wanted) return { profile: resolveActiveDeviceProfile(requested) };
+  if (!onScreen || onScreen === wanted) {
+    return {
+      profile: resolveActiveDeviceProfile(requested),
+      // A note, not an error: other simulator versions may leave the watch out of the title.
+      note: window.title === "CIQ Simulator" ? "The simulator shows no watch yet. Run an app first." : undefined,
+    };
+  }
   return {
     profile: parseDeviceProfile(onScreen),
     note: wanted ? `The simulator shows ${onScreen}, not ${wanted}, so ${onScreen} was used.` : undefined,

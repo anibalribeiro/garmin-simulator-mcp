@@ -179,6 +179,7 @@ export interface Watch {
   height: number;
   title?: string;
   note?: string;
+  round?: boolean;
   /** Raw RGB pixels, width x height. */
   pixels(): Promise<Buffer>;
 }
@@ -186,7 +187,7 @@ export interface Watch {
 export async function openWatch(deviceId?: string): Promise<Watch> {
   const { profile, note, title, capture } = await findWatch(deviceId);
   const { width, height } = profile.display.location;
-  return { deviceId: profile.deviceId, width, height, title, note, pixels: async () => readDisplayPixels(await capture()) };
+  return { deviceId: profile.deviceId, width, height, title, note, round: profile.display.shape === "round", pixels: async () => readDisplayPixels(await capture()) };
 }
 
 export const pngFromPixels = (pixels: Buffer, { width, height }: { width: number; height: number }) =>
@@ -198,6 +199,11 @@ function screenshotContent(png: string, { deviceId, view, width, height, savedPa
   return [{ type: "image", data: png, mimeType: "image/png" }, { type: "text", text: [text, ...notes].filter(Boolean).join(" ") }];
 }
 
+/** A frame of the display as tool output. */
+export async function frameContent(watch: Watch, frame: Buffer, note?: string): Promise<McpToolContent[]> {
+  return screenshotContent((await pngFromPixels(frame, watch)).toString("base64"), { ...watch, view: "screen" }, [note, watch.note]);
+}
+
 /** Waits for the display to settle, or exactly `waitMs`, and shows it. */
 export async function captureSettled(watch: Watch, waitMs?: number, options?: SettleOptions): Promise<McpToolContent[]> {
   let frame: Buffer, settled = true;
@@ -207,8 +213,7 @@ export async function captureSettled(watch: Watch, waitMs?: number, options?: Se
     await new Promise((resolve) => setTimeout(resolve, waitMs));
     frame = await watch.pixels();
   }
-  return screenshotContent((await pngFromPixels(frame, watch)).toString("base64"), { ...watch, view: "screen" },
-    [settled ? undefined : "The screen was still changing.", watch.note]);
+  return frameContent(watch, frame, settled ? undefined : "The screen was still changing.");
 }
 
 /**

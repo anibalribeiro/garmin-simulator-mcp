@@ -34,6 +34,8 @@ import {
   handleSetGlanceMode,
   handleTriggerMenuAction,
 } from "./tools/environment.js";
+import { handleCompareScreenshot } from "./tools/compare.js";
+import { handleWaitFor } from "./tools/wait.js";
 import { handleCheckAlwaysOn, handleMemoryUsage } from "./tools/watchface.js";
 import { changesSchema, handleEditDialog, handleGetSettings, handleSetSettings, handleTriggerBackgroundEvent } from "./tools/settings.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
@@ -454,6 +456,34 @@ export function createServer(session: Session = defaultSession): McpServer {
         .describe("Optional file path on disk to save the PNG image"),
     },
     async (args) => handleGetScreenshot(args)
+  );
+
+  tool("read",
+    "wait_for",
+    "Wait for new log text, for the screen to change, or for it to stay still for half a second. Changes nothing, so it can run beside an input tool. An error after timeout_ms means it did not happen.",
+    {
+      for: z.enum(["log", "screen_change", "screen_stable"]),
+      text: z.string().min(1).optional().describe("The log text to wait for, ignoring case (for: log)"),
+      after: z.number().int().min(0).optional().describe("Accept lines after this Cursor from get_app_logs (default: only lines after this call)"),
+      timeout_ms: timeoutMs.optional().describe("Give up after this long (default: 10000)"),
+      device_id: z.string().optional().describe("Garmin device ID (defaults to the watch on screen)"),
+    },
+    async (args) => handleWaitFor(args)
+  );
+
+  tool("read",
+    "compare_screenshot",
+    "Compare the settled watch screen with a saved picture. Fails if more than max_diff_percent of the pixels differ, and saves the difference beside the baseline as <name>.diff.png. Use ignore_regions for parts that change, such as the time.",
+    {
+      baseline_path: z.string().describe("Path of the .png to compare with"),
+      max_diff_percent: z.number().min(0).max(100).optional().describe("How many percent of the pixels may differ (default: 0.5)"),
+      ignore_regions: z.array(z.strictObject({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() })).max(50).optional()
+        .describe("Areas to leave out, in display pixels"),
+      update_baseline: z.boolean().optional().describe("Save the current screen as the baseline instead, replacing the old one"),
+      device_id: z.string().optional().describe("Garmin device ID (defaults to the watch on screen)"),
+    },
+    async (args) => handleCompareScreenshot(args),
+    { readOnlyHint: false }
   );
 
   tool("read", 

@@ -53,7 +53,7 @@ async function run() {
 
     const main = await start(expected, "maximized");
     const before = await bridge(["window-info"]);
-    assert.equal(before.pid, main.pid);
+    assert.equal(before.pid, main.pid, `bridge said ${JSON.stringify(before)} for ${expected}`);
     const focused = await bridge(["raise"]);
     assert.equal(typeof focused.foregroundWindowId, "number", focused.error);
     assert.equal(focused.ok, focused.foregroundWindowId === before.windowId, "success requires the actual foreground window");

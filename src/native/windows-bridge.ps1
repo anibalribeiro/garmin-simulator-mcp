@@ -8,6 +8,13 @@ using System.Runtime.InteropServices;
 public static class GarminWin {
  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+ [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] private static extern uint GetLongPathName(string path, System.Text.StringBuilder value, uint size);
+ // Windows reports a process under its long path, even when it was started through a short one (C:\Users\RUNNER~1).
+ public static string LongPath(string path) {
+   var value = new System.Text.StringBuilder(32768);
+   uint length = GetLongPathName(path, value, (uint)value.Capacity);
+   return length == 0 || length >= value.Capacity ? path : value.ToString();
+ }
  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
  [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
@@ -49,8 +56,9 @@ function output($v) { $v | ConvertTo-Json -Depth 30 -Compress }
 function opt($name, $default) { $i = [array]::IndexOf($a, $name); if ($i -ge 0 -and $i + 1 -lt $a.Count) { return $a[$i+1] }; return $default }
 function simulator {
   if (!$SimulatorPath) { throw 'Missing Garmin simulator executable path' }
+  $expected = [GarminWin]::LongPath([IO.Path]::GetFullPath($SimulatorPath))
   $candidates = @(Get-Process simulator -ErrorAction SilentlyContinue | Where-Object {
-    $_.MainWindowHandle -ne 0 -and $_.Path -and [string]::Equals([IO.Path]::GetFullPath($_.Path), $SimulatorPath, [StringComparison]::OrdinalIgnoreCase)
+    $_.MainWindowHandle -ne 0 -and $_.Path -and [string]::Equals([GarminWin]::LongPath([IO.Path]::GetFullPath($_.Path)), $expected, [StringComparison]::OrdinalIgnoreCase)
   })
   if ($candidates.Count -gt 1) { throw 'Multiple Garmin simulators match the SDK executable; close the extra instances' }
   if ($candidates.Count -eq 1) { return $candidates[0] }

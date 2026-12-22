@@ -6,8 +6,9 @@ import {
 } from "../metadata/device-parser.js";
 import { getWindowInfo, runBridgeCommand } from "../simulator/bridge.js";
 import { describeDialog, listDialogs, sleep, type Native } from "../simulator/dialogs.js";
+import { parseDiagnostics } from "../simulator/diagnostics.js";
 import { listMenu } from "../simulator/menu.js";
-import { processManager, type ActiveApp } from "../simulator/process-manager.js";
+import { processManager, type ActiveApp, type BuildResult } from "../simulator/process-manager.js";
 import {
   captureSettled,
   openWatch,
@@ -258,70 +259,40 @@ export async function handleSetActiveDevice(args: {
   }
 }
 
-/**
- * Tool handler: build_app
- */
+/** What build_app reports. The raw output only matters when the build fails. */
+export function buildReport(deviceId: string, { success, exitCode, outputPrgPath, stdout, stderr }: BuildResult) {
+  return {
+    success, exitCode, deviceId, outputPrgPath,
+    diagnostics: parseDiagnostics(`${stderr}\n${stdout}`),
+    ...(success ? {} : { stdout, stderr }),
+  };
+}
+
+/** Tool handler: build_app */
 export async function handleBuildApp(args: {
   project_dir: string;
   device_id?: string;
   jungle_file?: string;
   developer_key_path?: string;
   output_prg_path?: string;
+  unit_test?: boolean;
   extra_args?: string[];
-}): Promise<{
-  content: McpToolContent[];
-  isError?: boolean;
-}> {
+}): Promise<ToolResult> {
   try {
-    const sdkPaths = locateGarminSdk();
+    const projectDir = path.resolve(args.project_dir);
+    const inProject = (file?: string) => file ? path.resolve(projectDir, file) : undefined;
     const deviceId = getActiveDeviceId(args.device_id);
-    const resolvedProjectDir = path.resolve(args.project_dir);
-
-    const result = await processManager.buildMonkeyCProject(sdkPaths, {
-      projectDir: resolvedProjectDir,
+    const result = await processManager.buildMonkeyCProject(locateGarminSdk(), {
+      projectDir,
       deviceId,
-      jungleFile: args.jungle_file
-        ? path.resolve(resolvedProjectDir, args.jungle_file)
-        : undefined,
-      developerKeyPath: args.developer_key_path
-        ? path.resolve(resolvedProjectDir, args.developer_key_path)
-        : undefined,
-      outputPrgPath: args.output_prg_path
-        ? path.resolve(resolvedProjectDir, args.output_prg_path)
-        : undefined,
-      extraArgs: args.extra_args,
+      jungleFile: inProject(args.jungle_file),
+      developerKeyPath: inProject(args.developer_key_path),
+      outputPrgPath: inProject(args.output_prg_path),
+      extraArgs: [...(args.unit_test && !args.extra_args?.includes("-t") ? ["-t"] : []), ...(args.extra_args ?? [])],
     });
-
-    return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            {
-              success: result.success,
-              exitCode: result.exitCode,
-              deviceId,
-              outputPrgPath: result.outputPrgPath,
-              stdout: result.stdout,
-              stderr: result.stderr,
-            },
-            null,
-            2
-          ),
-        },
-      ],
-      isError: !result.success,
-    };
-  } catch (err: any) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Build failed with error: ${err?.message || err}`,
-        },
-      ],
-      isError: true,
-    };
+    return textResult(JSON.stringify(buildReport(deviceId, result), null, 2), !result.success);
+  } catch (error) {
+    return textResult(`Build failed with error: ${error instanceof Error ? error.message : error}`, true);
   }
 }
 

@@ -36,6 +36,7 @@ import {
 } from "./tools/environment.js";
 import { handleCompareScreenshot } from "./tools/compare.js";
 import { handleWaitFor } from "./tools/wait.js";
+import { handleRunScenario, scenarioStep, type StepTool } from "./tools/scenario.js";
 import { handleCheckAlwaysOn, handleMemoryUsage } from "./tools/watchface.js";
 import { changesSchema, handleEditDialog, handleGetSettings, handleSetSettings, handleTriggerBackgroundEvent } from "./tools/settings.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
@@ -55,9 +56,13 @@ If a menu press or stop_app reports an open dialog, close it with inspect_ui and
  */
 export function createServer(session: Session = defaultSession): McpServer {
   const server = new McpServer({ name: "garmin-emulator-mcp", version: VERSION }, { instructions: INSTRUCTIONS });
+  // Scenarios call these directly, because they hold the simulator for all their steps.
+  const tools = new Map<string, StepTool>();
   const tool = <Schema extends z.ZodRawShape>(mode: ToolMode, name: string, description: string, schema: Schema,
-    handler: (args: z.infer<z.ZodObject<Schema>>) => Promise<ToolResult>, annotations?: ToolAnnotations) =>
+    handler: (args: z.infer<z.ZodObject<Schema>>) => Promise<ToolResult>, annotations?: ToolAnnotations) => {
+    tools.set(name, { schema, handler });
     defineTool(server, session, { name, description, schema, mode, annotations }, handler);
+  };
 
   // ==========================================
   // Lifecycle Tools
@@ -119,7 +124,7 @@ export function createServer(session: Session = defaultSession): McpServer {
 
   tool("read", 
     "build_app",
-    "Build a Monkey C project for a specified device using the SDK monkeyc compiler.",
+    "Build a Monkey C project for a specified device using the SDK monkeyc compiler. Returns errors and warnings with file, line and column.",
     {
       project_dir: z
         .string()
@@ -148,6 +153,7 @@ export function createServer(session: Session = defaultSession): McpServer {
         .string()
         .optional()
         .describe("Output .prg file, absolute or relative to project_dir (default: bin/app.prg)"),
+      unit_test: z.boolean().optional().describe("Build with unit tests, for run_unit_tests"),
       extra_args: z
         .array(z.string())
         .optional()
@@ -570,6 +576,20 @@ export function createServer(session: Session = defaultSession): McpServer {
     "Read the running app's current and peak memory, its limit, and object counts from the simulator.",
     {},
     async () => handleMemoryUsage()
+  );
+
+  tool("simulator",
+    "run_test_scenario",
+    "Run steps and assertions in order, stopping at the first failure. Saves a report, the app's log and pictures. " +
+      "A step is {action, ...arguments}: a tool of that name with its own arguments, or wait {ms}, assert_logs {contains}, assert_no_errors {}, " +
+      "assert_text {contains} (reads the screen), assert_memory_below {kb} (peak). Logs count from the start of the scenario.",
+    {
+      name: z.string().min(1).max(200),
+      steps: z.array(scenarioStep).min(1).max(100)
+        .describe('e.g. [{"action": "press_button", "button": "start"}, {"action": "wait_for", "for": "log", "text": "saved"}, {"action": "assert_no_errors"}]'),
+      timeout_ms: timeoutMs.optional().describe("Stop after this long (default: 60000)"),
+    },
+    async (args) => handleRunScenario(args, { tools })
   );
 
   tool("simulator",

@@ -36,6 +36,7 @@ import {
 } from "./tools/environment.js";
 import { handleCompareScreenshot } from "./tools/compare.js";
 import { handleWaitFor } from "./tools/wait.js";
+import { handleTestOnDevices } from "./tools/multi-device.js";
 import { handleRunScenario, scenarioStep, type StepTool } from "./tools/scenario.js";
 import { handleCheckAlwaysOn, handleMemoryUsage } from "./tools/watchface.js";
 import { changesSchema, handleEditDialog, handleGetSettings, handleSetSettings, handleTriggerBackgroundEvent } from "./tools/settings.js";
@@ -590,6 +591,19 @@ export function createServer(session: Session = defaultSession): McpServer {
       timeout_ms: timeoutMs.optional().describe("Stop after this long (default: 60000)"),
     },
     async (args) => handleRunScenario(args, { tools })
+  );
+
+  tool("simulator",
+    "test_on_devices",
+    "Build a project for up to 20 watches, run it on each in turn, and return per watch whether it built, launched, crashed, its memory use and a screenshot, with all screens on one contact sheet. Optional steps run on every watch, as in run_test_scenario.",
+    {
+      project_dir: z.string().describe("Monkey C project directory"),
+      device_ids: z.array(z.string()).min(1).max(20).describe("Garmin device IDs; the project's manifest must list them"),
+      steps: z.array(scenarioStep).max(100).optional().describe('Steps to run on every watch. "{device}" in baseline_path becomes the device ID'),
+      jungle_file: z.string().optional().describe("Jungle build file, absolute or relative to project_dir (default: monkey.jungle)"),
+      developer_key_path: z.string().optional().describe("Developer key (.der), absolute or relative to project_dir. Default: as in build_app"),
+    },
+    async (args) => handleTestOnDevices(args, { tools })
   );
 
   tool("simulator",

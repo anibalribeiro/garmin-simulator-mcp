@@ -2,10 +2,11 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import fs from "node:fs";
+import os from "node:os";
 
 // Suites run side by side with their output grouped. `windows-native` runs alone
 // afterwards because it needs window focus. `e2e-*` is a separate, opt-in script.
-const CONCURRENCY = 4;
+const CONCURRENCY = Math.max(4, Math.min(8, os.availableParallelism() - 2));
 const root = fileURLToPath(new URL("../", import.meta.url));
 const tsx = path.join(root, "node_modules/tsx/dist/cli.mjs");
 const only = process.argv.slice(2);

@@ -1,11 +1,22 @@
 {
   "name": "garmin-emulator-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server for automating and inspecting the Garmin Connect IQ Simulator on macOS and Windows",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
     "garmin-emulator-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "src/native",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.9.0"
   },
   "scripts": {
     "build:swift": "mkdir -p bin && swiftc -O src/native/macos-bridge.swift -o bin/macos-bridge",
@@ -18,9 +29,9 @@
     "typecheck:test": "tsc -p tsconfig.test.json"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.4",
-    "sharp": "^0.33.5",
-    "zod": "^3.23.8"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "sharp": "^0.35.6",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

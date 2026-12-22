@@ -320,4 +320,4 @@ Or manually configure under `mcp.servers` in `~/.config/opencode/opencode.jsonc`
 
 ## License
 
-MIT
+Apache-2.0. See [LICENSE](LICENSE).

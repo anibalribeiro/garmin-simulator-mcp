@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -32,14 +34,15 @@ import {
   handleSetGlanceMode,
   handleTriggerMenuAction,
 } from "./tools/environment.js";
+import { VERSION } from "./version.js";
 
 /**
- * Creates and configures the Garmin Emulator MCP Server with all 17 automation tools.
+ * Creates and configures the Garmin Emulator MCP Server.
  */
 export function createServer(): McpServer {
   const server = new McpServer({
     name: "garmin-emulator-mcp",
-    version: "0.1.0",
+    version: VERSION,
   });
 
   // ==========================================
@@ -573,12 +576,16 @@ export async function main(): Promise<void> {
   process.stdin.once("close", shutdown);
 }
 
-// Run main if this is the entry script
-const isMainModule =
-  process.argv[1] &&
-  (process.argv[1].endsWith("index.ts") || process.argv[1].endsWith("index.js"));
+/** True when Node was started with this file, directly or through a link such as npm's bin. */
+function isEntryPoint(): boolean {
+  try {
+    return Boolean(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
 
-if (isMainModule) {
+if (isEntryPoint()) {
   main().catch((err) => {
     console.error("Fatal error starting Garmin Emulator MCP server:", err);
     process.exit(1);

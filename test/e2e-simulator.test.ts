@@ -36,6 +36,16 @@ const EXPECTED_TOOLS = [
   "terminate_simulator",
   "recognize_image_text",
   "close_storage_editor",
+  "get_simulator_settings",
+  "set_simulator_settings",
+  "edit_simulator_dialog",
+  "trigger_background_event",
+  "check_always_on",
+  "get_memory_usage",
+  "wait_for",
+  "compare_screenshot",
+  "run_test_scenario",
+  "test_on_devices",
 ];
 
 async function runE2E() {

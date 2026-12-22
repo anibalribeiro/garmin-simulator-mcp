@@ -7,7 +7,7 @@ import {
 import { getWindowInfo, runBridgeCommand } from "../simulator/bridge.js";
 import { describeDialog, listDialogs, sleep, type Native } from "../simulator/dialogs.js";
 import { parseDiagnostics } from "../simulator/diagnostics.js";
-import { listMenu } from "../simulator/menu.js";
+import { listMenu, usableMenu } from "../simulator/menu.js";
 import { processManager, type ActiveApp, type BuildResult } from "../simulator/process-manager.js";
 import {
   captureSettled,
@@ -367,7 +367,8 @@ export async function stopApp(
   run: Native = runBridgeCommand
 ): Promise<StopResult> {
   const busy = manager.isBusy();
-  const menu = await listMenu(run).catch(() => undefined); // Fails when the simulator is not running.
+  const listed = await listMenu(run).catch(() => undefined); // Fails when the simulator is not running.
+  const menu = listed && await usableMenu(run).catch(() => listed);
   const killApp = menu?.find((item) => item.path.join(">") === "File>Kill App" && item.enabled);
   let appClosed = false;
   if (killApp) {

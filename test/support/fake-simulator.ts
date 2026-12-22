@@ -10,6 +10,8 @@ export class FakeSimulator {
   dialogs: UiNode[] = [];
   /** Presses to ignore, as the real simulator does right after a dialog closes. */
   ignorePresses = 0;
+  /** How many more times the menu is listed with every item greyed out, as macOS does during and just after a warning. */
+  greyFor = 0;
   /** While true, presses do nothing, as when a modal dialog is open. */
   blocked = false;
   onAction: (node: UiNode, action: string, value?: string) => void = () => {};
@@ -20,13 +22,15 @@ export class FakeSimulator {
   presses = () => this.calls.filter(([command]) => command === "menu").map((args) => args.slice(2));
 
   private items(): MenuItem[] {
+    const grey = this.greyFor > 0;
+    if (grey) this.greyFor--;
     const items = new Map<string, MenuItem>();
     for (const entry of this.entries) {
       for (let length = 1; length < entry.path.length; length++) {
         const path = entry.path.slice(0, length);
         items.set(path.join(">"), { path, enabled: true, checked: false, hasSubmenu: true });
       }
-      items.set(entry.path.join(">"), { path: entry.path, enabled: entry.enabled ?? true, checked: entry.checked ?? false, hasSubmenu: false });
+      items.set(entry.path.join(">"), { path: entry.path, enabled: !grey && (entry.enabled ?? true), checked: entry.checked ?? false, hasSubmenu: false });
     }
     return [...items.values()];
   }

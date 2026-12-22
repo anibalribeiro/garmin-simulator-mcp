@@ -20,6 +20,20 @@ export async function listMenu(run: Native = runBridgeCommand): Promise<MenuItem
 }
 
 /**
+ * The menu once it can be used. While a warning is open, and for up to a second after it closes,
+ * macOS greys out every item, which must not be taken for something the watch lacks.
+ */
+export async function usableMenu(run: Native = runBridgeCommand, waitMs = 2000): Promise<MenuItem[]> {
+  for (let waited = 0; ; waited += 100) {
+    const items = await listMenu(run);
+    if (waited >= waitMs || items.some((item) => item.enabled && !item.hasSubmenu)) return items;
+    const dialogs = await listDialogs(run);
+    if (dialogs.length) throw new Error(`An open dialog blocks the simulator's menu: ${dialogs.map(describeDialog).join("; ")}. Close it first.`);
+    await sleep(100);
+  }
+}
+
+/**
  * Finds the item a caller means. A full title always wins; part of a title counts only
  * if exactly one item has it, so "Connected" never becomes "Not Connected".
  */
@@ -60,7 +74,7 @@ export async function pressMenu(
   expect?: { checked: boolean },
   run: Native = runBridgeCommand
 ): Promise<{ item: MenuItem; verified: boolean; dialogs: SimulatorDialog[] }> {
-  const items = await listMenu(run);
+  const items = await usableMenu(run);
   const start = resolveMenuItem(items, path);
   const read = async () => (await listMenu(run)).find((item) => samePath(item.path, start.path)) ?? start;
   const open = await listDialogs(run);

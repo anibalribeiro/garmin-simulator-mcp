@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!-- Our own test face. test/live-simulator.ts copies it and fills in the watch under test. -->
+<iq:manifest version="3" xmlns:iq="http://www.garmin.com/xml/connectiq">
+  <iq:application id="5d0f0c6b7a1e4c0f9b52a3d4e5f60718" type="watchface" name="@Strings.AppName" entry="TestFaceApp" launcherIcon="@Drawables.LauncherIcon" minApiLevel="3.3.0">
+    <iq:products><iq:product id="fr970"/></iq:products>
+    <iq:permissions/>
+    <iq:languages/>
+    <iq:barrels/>
+  </iq:application>
+</iq:manifest>

@@ -84,3 +84,17 @@ test("a change that never happens is an error, not a success", async () => {
   await assert.rejects(pressMenu(["Settings", "Do Not Disturb"], { checked: true }, fake.run), /did not change after 3 tries/);
   assert.equal(fake.presses().length, 3);
 });
+
+test("a menu that is greyed out just after a warning is waited for", async () => {
+  const fake = new FakeSimulator(REAL_MENU.map((entry) => ({ ...entry })));
+  fake.greyFor = 3;
+  assert.equal((await pressMenu(["Settings", "Do Not Disturb"], { checked: true }, fake.run)).item.checked, true);
+});
+
+test("a menu greyed out by an open dialog names that dialog and presses nothing", async () => {
+  const fake = new FakeSimulator(REAL_MENU.map((entry) => ({ ...entry })));
+  fake.greyFor = Infinity;
+  fake.dialogs = [warning("", "Simulation Warning!")];
+  await assert.rejects(pressMenu(["Settings", "Do Not Disturb"], undefined, fake.run), /blocks the simulator's menu.*Simulation Warning!.*Close it/s);
+  assert.deepEqual(fake.presses(), []);
+});

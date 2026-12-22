@@ -77,6 +77,9 @@ Housekeeping: no high or critical `npm audit` findings, README licence matches `
 - Setting "Battery Percentage" to 15 and pressing OK made the watch face show 15%.
 - Menu check marks are readable. Dialog labels sit on the same row as their field, or directly above it.
 - A menu press straight after closing a dialog can be ignored, so writes must be read back and retried.
+- Once a menu is used behind a warning, macOS greys out every item, and they stay grey for up to a second after the warning closes.
+- A dialog field can show a value the simulator then limits or drops: at most 20 notifications, and "Days Remaining" always stays 5.
+- `File > Kill App` ends the app, and its launcher then exits by itself with code 0.
 
 ## Windows verification
 

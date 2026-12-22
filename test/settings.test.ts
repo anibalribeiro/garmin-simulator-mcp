@@ -93,6 +93,21 @@ test("what this watch lacks is left out when reading and refused when writing", 
   assert.deepEqual(reported.unavailable, ["glance_mode", "sleep_mode"]);
 });
 
+test("a dialog that greys out the menu is named, not mistaken for a watch without the setting", async () => {
+  const fake = simulator();
+  fake.greyFor = Infinity;
+  fake.dialogs = [warning("", "Simulation Warning!")];
+  for (const work of [() => readSettings(fake.run), () => writeSettings({ battery_percent: 20 }, fake.run)]) {
+    await assert.rejects(work, (error: Error) => /Simulation Warning!/.test(error.message) && !/not available/.test(error.message));
+  }
+});
+
+test("a warning that greys out the menu does not hide the value that was set", async () => {
+  const fake = simulator();
+  fake.find("Settings", "Display Mode", "Always-On").onPress = () => { fake.dialogs = [warning("", "Simulation Warning!")]; fake.greyFor = Infinity; };
+  assert.deepEqual((await writeSettings({ display_mode: "always_on" }, fake.run)).after, { display_mode: "always_on" });
+});
+
 test("an unknown language lists the codes there are", async () => {
   await assert.rejects(writeSettings({ language: "xyz" }, simulator().run), /language: "xyz" is not offered\. Available: eng, por\./);
 });

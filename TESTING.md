@@ -1,8 +1,16 @@
 # Testing and result integrity
 
-`npm test` runs metadata, bridge/image, tool, process-manager, result-parser and unit-runner regression suites serially. The bridge/image suite uses synthetic images, not a live screenshot. Some suites inspect the installed SDK/window status; these are not app functional tests or cross-device app executions.
+`npm test` runs every suite in `test/*.test.ts`, several at a time. They need neither the simulator nor Garmin's SDK: devices are synthetic, and menus and dialogs are simulated from what the real simulator showed (`test/fixtures/dialogs-macos.json`). They send no mouse or keyboard input on macOS.
 
-On Windows it also opens temporary native test windows to check executable matching, ambiguous processes, maximized/minimized geometry, foreground input guarding, native button activation, and storage-editor closure. These fixtures do not operate the installed Garmin simulator or its app data.
+On Windows it also opens temporary native test windows to check executable matching, ambiguous processes, maximized/minimized geometry, foreground input guarding, native button activation, and storage-editor closure. It also reads and fills menus and dialogs in those windows. These fixtures do not operate the installed Garmin simulator or its app data.
+
+## Live checks
+
+`npm run test:live [-- DEVICE_ID]` runs the tools against the real simulator, on macOS or Windows. It says so and waits three seconds before it uses the mouse and keyboard, and it refuses to start while another session holds the simulator. It needs the SDK, the watch's device files and, on macOS, both permissions.
+
+It builds two small watch faces (`test/fixtures/watchface*`) with a temporary key, then checks launching, battery and phone settings, where a long press lands, memory, always-on mode, blocked menus, and stopping. Each line is `PASS`, `FAIL` or `SKIP` with the reason. It puts back the settings it changed, and closes the simulator only if it opened it.
+
+It passed on macOS with SDK 9.2.0 on fr970 (2026-12-22). It has not been run on Windows.
 
 `npm run test:e2e` retains the existing live client verification. It can press a button on the active app when Screen Recording is enabled; run it only in an isolated simulator session. Its conditional skip of live captures must not be described as a successful live capture.
 
@@ -18,11 +26,9 @@ On Windows it also opens temporary native test windows to check executable match
 
 Unrecognized output is incomplete, not success. If a later SDK uses a different format, add real output fixtures and corresponding parser tests before accepting it. The parser regression samples currently follow Garmin's documented output; no Mood Check-in test output has yet been obtained because its source does not compile.
 
-An app startup timeout or zero launcher exit without a recognized startup marker is no longer reported as a confirmed launch. The existing accepted startup markers still need validation against a real successful app session. Native app stop semantics, background isolation, structured storage/time/sensor/notification controls and complication readback remain to be implemented/verified when app testing can proceed.
-
 ## Startup reporting
 
-`monkeydo` consumes its `deviceStarted`/`appStarted` protocol messages internally and prints nothing, so a printed marker is rare. `run_app` now reports `launched: true` when the launcher is alive past `wait_ms` with no fatal output (`startupConfirmed: false`), or `startupConfirmed: true` when a marker is seen. Fatal launcher text (`Unable to connect to simulator`, `Encountered an app crash`, signature/PRG errors) fails the launch, and a launcher exit never counts as a launch.
+`monkeydo` prints nothing when an app starts, so `run_app` watches the screen. `startupConfirmed: true` means the app was seen there, or a startup marker was printed. `launched: true` without it means the launcher is alive with no fatal output. Fatal launcher text (`Unable to connect to simulator`, `Encountered an app crash`, signature/PRG errors) fails the launch, and a launcher exit never counts as a launch.
 
 ## Storage scope
 

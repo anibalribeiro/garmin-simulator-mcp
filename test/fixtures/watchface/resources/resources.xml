@@ -1,0 +1,4 @@
+<resources>
+  <strings><string id="AppName">MCP Test Face</string></strings>
+  <drawables><bitmap id="LauncherIcon" filename="icon.png"/></drawables>
+</resources>

@@ -26,6 +26,7 @@
     "dev": "tsx src/index.ts",
     "test": "node test/run-unit-tests.mjs",
     "test:e2e": "tsx test/e2e-simulator.test.ts",
+    "test:live": "tsx test/live-simulator.ts",
     "typecheck:test": "tsc -p tsconfig.test.json"
   },
   "dependencies": {

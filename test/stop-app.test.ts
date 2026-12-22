@@ -51,6 +51,14 @@ test("stop_app also explains itself when the dialog disables Kill App", async ()
   assert.match(result.note ?? "", /still.*on the watch.*Simulation Warning!/s);
 });
 
+test("stop_app waits for a menu that is greyed out just after a warning closed", async () => {
+  const { manager, fake } = await running();
+  const launcher = manager.getActiveProcess()!;
+  fake.greyFor = 3;
+  fake.find("File", "Kill App").onPress = () => { launcher.kill(); };
+  assert.equal((await stopApp(manager, fake.run)).appClosed, true);
+});
+
 test("stop_app without a simulator only ends the launcher", async () => {
   const { manager } = await running();
   const gone = async () => ({ ok: false, error: "Connect IQ simulator is not running" });

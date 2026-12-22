@@ -1,7 +1,7 @@
 import { runBridgeCommand } from "../simulator/bridge.js";
 import { openDialog } from "../simulator/dialog-fields.js";
 import { closeDialog, describeDialog, listDialogs, sleep, type Native, type SimulatorDialog } from "../simulator/dialogs.js";
-import { listMenu, pressMenu } from "../simulator/menu.js";
+import { pressMenu, usableMenu } from "../simulator/menu.js";
 import { textResult, type ToolResult } from "./define.js";
 import { captureSettled, openWatch, type McpToolContent } from "./shared.js";
 
@@ -95,7 +95,7 @@ export async function handleCheckAlwaysOn(
   { run = runBridgeCommand, open = openWatch }: { run?: Native; open?: typeof openWatch } = {}
 ): Promise<ToolResult> {
   try {
-    const modes = (await listMenu(run)).filter((item) => item.path.length === 3 && MODES.every((title, i) => item.path[i] === title));
+    const modes = (await usableMenu(run)).filter((item) => item.path.length === 3 && MODES.every((title, i) => item.path[i] === title));
     const alwaysOn = modes.find((item) => item.path[2] === "Always-On");
     if (!alwaysOn?.enabled) {
       return textResult(JSON.stringify({ supported: false, reason: "This watch has no always-on display mode in the simulator." }));

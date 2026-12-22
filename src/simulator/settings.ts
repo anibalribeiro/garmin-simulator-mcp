@@ -1,7 +1,7 @@
 import { runBridgeCommand } from "./bridge.js";
 import { editDialog, readDialog, type FieldValue } from "./dialog-fields.js";
 import { describeDialog, type Native } from "./dialogs.js";
-import { listMenu, pressMenu, type MenuItem } from "./menu.js";
+import { listMenu, pressMenu, usableMenu, type MenuItem } from "./menu.js";
 
 export interface SimulatorSettings {
   units: "metric" | "statute";
@@ -84,7 +84,7 @@ const inOrder = (values: Partial<Record<Key, unknown>>) =>
 
 /** The simulator's settings, without those the current watch does not have. */
 export async function readSettings(run: Native = runBridgeCommand): Promise<Partial<SimulatorSettings>> {
-  const items = await listMenu(run);
+  const items = await usableMenu(run);
   const values: Partial<Record<Key, unknown>> = Object.fromEntries(SETTING_KEYS.map((key) => [key, fromMenu(items, PLACES[key])]));
   for (const [path, wanted] of fields(SETTING_KEYS)) {
     if (items.find(is(path))?.enabled) Object.assign(values, pick(await readDialog(path, run), wanted));
@@ -127,7 +127,7 @@ export async function writeSettings(
     }
   };
 
-  const items = await listMenu(run);
+  const items = await usableMenu(run);
   for (const [path, wanted] of fields(keys)) {
     await attempt(wanted.map(({ key }) => key), async () => {
       if (!items.find(is(path))?.enabled) throw new Error("not available on this watch.");
@@ -148,7 +148,8 @@ export async function writeSettings(
       before[key] = fromMenu(items, place);
       const pressed = await pressMenu(path, { checked }, run);
       dialogs = pressed.dialogs.map(describeDialog);
-      const now = fromMenu(await listMenu(run), place);
+      // A warning about the change can grey out the menu, but the check marks still tell.
+      const now = fromMenu((await listMenu(run)).map((item) => ({ ...item, enabled: true })), place);
       if (now !== changes[key]) throw new Error(`it is ${now}, not ${changes[key]}.${dialogs.length ? ` Open dialogs: ${dialogs.join("; ")}.` : ""}`);
       after[key] = now;
     });

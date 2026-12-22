@@ -62,6 +62,8 @@ test("a silent helper times out and is replaced", async () => {
 test("reading text has its own process, so nothing waits while its model loads", async () => {
   const started: ReturnType<typeof spawn>[] = [];
   const run = createBridge(() => { const child = spawn(process.execPath, ["-e", FAKE]); started.push(child); return child; }, () => undefined);
+  // Helpers and mocked timers do not keep Node running, so something must.
+  const awake = setInterval(() => {}, 1000);
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     const reading = run(["ocr", "silent"]);
@@ -76,6 +78,7 @@ test("reading text has its own process, so nothing waits while its model loads",
     assert.equal(started.length, 2);
   } finally {
     mock.timers.reset();
+    clearInterval(awake);
     for (const child of started) child.kill();
   }
 });

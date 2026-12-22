@@ -8,6 +8,7 @@ import { getWindowInfo } from "../simulator/bridge.js";
 import { processManager, type ActiveApp } from "../simulator/process-manager.js";
 import {
   captureAndFormatScreenshot,
+  deviceFromWindowTitle,
   getActiveDeviceId,
   resolveActiveDeviceProfile,
   setActiveDeviceId,
@@ -25,6 +26,8 @@ export interface SimulatorStatusResult {
     accessibility: boolean;
   };
   activeDeviceId: string;
+  /** The watch the simulator shows, when its window title names an installed one. */
+  deviceOnScreen?: string;
   /** The app this server started, and its first crash line if it crashed. */
   app: ActiveApp;
   device?: {
@@ -64,6 +67,7 @@ export async function getSimulatorStatus(): Promise<SimulatorStatusResult> {
     bounds: windowInfo.bounds,
     permissions: windowInfo.permissions,
     activeDeviceId,
+    deviceOnScreen: deviceFromWindowTitle(windowInfo.title),
     app: processManager.activeApp,
   };
 

@@ -1,6 +1,8 @@
+# One command: windows-bridge.ps1 <base64 JSON argument list> <simulator.exe>
+# Many: windows-bridge.ps1 serve, then one request and one response per line (see the end).
 param([string]$EncodedArgs, [string]$SimulatorPath)
 $ErrorActionPreference = 'Stop'
-$a = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($EncodedArgs)) | ConvertFrom-Json
+$utf8 = New-Object System.Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, Accessibility
 Add-Type -ReferencedAssemblies ([Accessibility.IAccessible].Assembly.Location) -TypeDefinition @'
 using System;
@@ -52,7 +54,8 @@ public static class GarminWin {
 }
 '@
 if (![GarminWin]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][GarminWin]::SetProcessDPIAware() }
-function output($v) { $v | ConvertTo-Json -Depth 30 -Compress }
+# Each command answers once with `output`; the end of this script sends that answer.
+function output($v) { $script:answer = $v }
 function opt($name, $default) { $i = [array]::IndexOf($a, $name); if ($i -ge 0 -and $i + 1 -lt $a.Count) { return $a[$i+1] }; return $default }
 function simulator {
   if (!$SimulatorPath) { throw 'Missing Garmin simulator executable path' }
@@ -115,14 +118,16 @@ function tree($el,$route,$depth,$max) {
   $node=@{path=@($route); AXRole=$el.Current.ControlType.ProgrammaticName; AXTitle=$el.Current.Name; AXIdentifier=$el.Current.AutomationId; AXEnabled=$el.Current.IsEnabled; childCount=$kids.Count}
   if ($depth -lt $max -and $script:count -lt 5000) { $nodes=@(); for ($i=0; $i -lt $kids.Count -and $script:count -lt 5000; $i++) { $nodes += (tree $kids[$i] ($route + $i) ($depth+1) $max) }; $node.children=$nodes } elseif ($kids.Count) { $node.truncated=$true }; return $node
 }
-try {
+function run {
+ output @{ok=$false; error='The command gave no answer'}
+ try {
  switch ($a[0]) {
  'window-info' {
   $p=simulator; $permissions=@{screenRecording=$true; accessibility=$true}
   if (!$p) { output @{running=$false; permissions=$permissions; error='Connect IQ simulator is not running'}; break }
   $r=New-Object GarminWin+RECT; [void][GarminWin]::GetWindowRect($p.MainWindowHandle,[ref]$r); $pt=New-Object GarminWin+POINT; [void][GarminWin]::ClientToScreen($p.MainWindowHandle,[ref]$pt)
   $dpiX=[uint32]0; $dpiY=[uint32]0; if ([GarminWin]::GetDpiForMonitor([GarminWin]::MonitorFromWindow($p.MainWindowHandle,2),0,[ref]$dpiX,[ref]$dpiY) -ne 0 -or $dpiX -eq 0) { throw 'Unable to determine simulator monitor DPI' }
-  output @{running=$true; pid=$p.Id; windowId=$p.MainWindowHandle.ToInt64(); bounds=@{x=$r.Left; y=$r.Top; width=($r.Right-$r.Left); height=($r.Bottom-$r.Top)}; contentOffset=@{x=($pt.X-$r.Left); y=($pt.Y-$r.Top)}; scale=($dpiX/96.0); permissions=$permissions}
+  output @{running=$true; pid=$p.Id; title=$p.MainWindowTitle; windowId=$p.MainWindowHandle.ToInt64(); bounds=@{x=$r.Left; y=$r.Top; width=($r.Right-$r.Left); height=($r.Bottom-$r.Top)}; contentOffset=@{x=($pt.X-$r.Left); y=($pt.Y-$r.Top)}; scale=($dpiX/96.0); permissions=$permissions}
  }
  { $_ -in 'activate','raise' } { output (focusWindow (win)) }
  'capture' { $p=win; if ($p.MainWindowHandle.ToInt64() -ne [long]$a[1]) { throw 'Simulator window changed' }; $r=New-Object GarminWin+RECT; [void][GarminWin]::GetWindowRect($p.MainWindowHandle,[ref]$r); $s=[double]::Parse($a[3],[System.Globalization.CultureInfo]::InvariantCulture); $b=New-Object System.Drawing.Bitmap ([int](($r.Right-$r.Left)/$s)),([int](($r.Bottom-$r.Top)/$s)); $g=[System.Drawing.Graphics]::FromImage($b); try { $dc=$g.GetHdc(); try { if (![GarminWin]::PrintWindow($p.MainWindowHandle,$dc,2)) { throw 'Unable to capture simulator window' } } finally { $g.ReleaseHdc($dc) }; $b.Save([string]$a[2],[System.Drawing.Imaging.ImageFormat]::Png) } finally { $g.Dispose(); $b.Dispose() }; output @{ok=$true} }
@@ -161,7 +166,26 @@ try {
     } finally { $bitmap.Dispose() }
   } finally { $stream.Dispose() }
  }
- 'terminate' { $p=simulator; if (!$p) { output @{ok=$true; alreadyStopped=$true}; break }; if ($a -contains '--force') { $p.Kill() } else { [void]$p.CloseMainWindow() }; $stopped=$p.WaitForExit(2000); output @{ok=$stopped; terminated=$stopped; pid=$p.Id} }
+ 'terminate' { $p=simulator; if (!$p) { output @{ok=$true; alreadyStopped=$true}; break }; if ($a -contains '--force') { $p.Kill() } else { [void]$p.CloseMainWindow() }; $stopped=$p.WaitForExit(8000); $result=@{ok=$stopped; terminated=$stopped; pid=$p.Id}; if (!$stopped) { $result.error='The simulator did not close within 8 seconds. A dialog may be open; force ends it without saving.' }; output $result }
  default { throw "Unsupported Windows bridge command: $($a[0])" }
  }
 } catch { output @{ok=$false; error=$_.Exception.Message} }
+}
+
+if ($EncodedArgs -eq 'serve') {
+  # Request {id, args, simulatorPath}, response {id, result}, each the base64 of UTF-8 JSON,
+  # which no console code page can damage. Ends when its input ends.
+  while ($null -ne ($line = [Console]::In.ReadLine())) {
+    if (!$line) { continue }
+    $request = $utf8.GetString([Convert]::FromBase64String($line)) | ConvertFrom-Json
+    $a = @($request.args); $SimulatorPath = $request.simulatorPath
+    $null = run
+    $json = @{id=$request.id; result=$script:answer} | ConvertTo-Json -Depth 60 -Compress
+    [Console]::Out.WriteLine([Convert]::ToBase64String($utf8.GetBytes($json))); [Console]::Out.Flush()
+  }
+} else {
+  try { [Console]::OutputEncoding = $utf8 } catch { } # Fails without a console; plain ASCII still works.
+  $a = @($utf8.GetString([Convert]::FromBase64String($EncodedArgs)) | ConvertFrom-Json)
+  $null = run
+  [Console]::Out.WriteLine(($script:answer | ConvertTo-Json -Depth 60 -Compress))
+}

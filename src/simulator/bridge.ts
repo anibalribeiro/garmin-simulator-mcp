@@ -1,10 +1,11 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { locateGarminSdk } from "../config/sdk-locator.js";
+import { NativeHelper } from "./native-helper.js";
 import type { Point, Rect, WindowInfoResponse } from "../types.js";
 
 const execFileAsync = promisify(execFile);
@@ -28,40 +29,30 @@ export function getBridgeBinaryPath(): string {
   return candidate1;
 }
 
-/**
- * Runs a subcommand on the native Swift macos-bridge CLI.
- */
-export async function runBridgeCommand(args: string[]): Promise<any> {
+/** The command that starts the long-lived native helper on this platform. */
+export function helperCommand(): [string, string[]] {
   if (process.platform === "win32") {
     const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../src/native/windows-bridge.ps1");
-    const encoded = Buffer.from(JSON.stringify(args)).toString("base64");
-    const simulatorPath = args[0] === "ocr" ? "" : fs.realpathSync(locateGarminSdk().simulatorAppPath);
-    const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, encoded, simulatorPath], { maxBuffer: 10 * 1024 * 1024 });
-    return JSON.parse(stdout.trim());
+    return ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "serve"]];
   }
   const binary = getBridgeBinaryPath();
   if (!fs.existsSync(binary)) {
-    throw new Error(
-      `macos-bridge binary not found at ${binary}. Build it first with: npm run build:swift`
-    );
+    throw new Error(`macos-bridge binary not found at ${binary}. Build it first with: npm run build:swift`);
   }
+  return [binary, ["serve"]];
+}
 
-  const { stdout, stderr } = await execFileAsync(binary, args);
-  const trimmed = stdout.trim();
-  if (!trimmed) {
-    if (stderr.trim()) {
-      throw new Error(`macos-bridge error: ${stderr.trim()}`);
-    }
-    return {};
-  }
+const helper = new NativeHelper(() => {
+  const [command, args] = helperCommand();
+  return spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+});
 
-  try {
-    return JSON.parse(trimmed);
-  } catch (err) {
-    throw new Error(
-      `Failed to parse macos-bridge JSON output: ${trimmed}. Stderr: ${stderr}`
-    );
-  }
+/** Runs one native command. Failures inside it come back as `{ ok: false, error }`. */
+export async function runBridgeCommand(args: string[], timeoutMs = 15_000): Promise<any> {
+  // Text recognition reads a file and needs no simulator.
+  const simulatorPath = process.platform === "win32" && args[0] !== "ocr"
+    ? fs.realpathSync(locateGarminSdk().simulatorAppPath) : undefined;
+  return helper.call(args, timeoutMs, simulatorPath);
 }
 
 /**
@@ -136,7 +127,7 @@ export async function clickScreenPoint(
   if (typeof holdMs === "number") {
     args.push("--hold-ms", String(holdMs));
   }
-  const res = await runBridgeCommand(args);
+  const res = await runBridgeCommand(args, 15_000 + (holdMs ?? 0));
   if (res && res.ok === false) {
     throw new Error(res.error ?? `Failed to click screen point (${x}, ${y})`);
   }
@@ -166,7 +157,7 @@ export async function dragScreenPoints(
   if (typeof durationMs === "number") {
     args.push("--duration-ms", String(durationMs));
   }
-  const res = await runBridgeCommand(args);
+  const res = await runBridgeCommand(args, 15_000 + (durationMs ?? 0));
   if (res && res.ok === false) {
     throw new Error(
       res.error ?? `Failed to drag from (${x1}, ${y1}) to (${x2}, ${y2})`
@@ -183,7 +174,7 @@ export async function sendKeyCode(keyCode: number, holdMs?: number): Promise<voi
   if (typeof holdMs === "number") {
     args.push("--hold-ms", String(holdMs));
   }
-  const res = await runBridgeCommand(args);
+  const res = await runBridgeCommand(args, 15_000 + (holdMs ?? 0));
   if (res && res.ok === false) {
     throw new Error(res.error ?? `Failed to send key code ${keyCode}`);
   }

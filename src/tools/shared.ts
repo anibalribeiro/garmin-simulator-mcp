@@ -4,6 +4,7 @@ import type {
   ProcessedScreenshot,
   Rect,
   ScreenshotViewMode,
+  WindowInfoResponse,
 } from "../types.js";
 import { readSimulatorIni } from "../config/sdk-locator.js";
 import { listInstalledDevices, parseDeviceProfile } from "../metadata/device-parser.js";
@@ -48,6 +49,23 @@ export function deviceFromWindowTitle(title: string | undefined, devicesDir?: st
   const name = title?.match(/^CIQ Simulator - (.+) \([^()]*\)\s*$/)?.[1];
   return name === undefined ? undefined
     : listInstalledDevices({ devicesDir }).find((device) => device.displayName === name)?.deviceId;
+}
+
+/**
+ * The watch to aim at and crop to: the one on screen, whatever was asked for, because
+ * another watch's layout would hit and show the wrong places. `note` says when they differ.
+ */
+export function resolveDeviceOnScreen(
+  window: Pick<WindowInfoResponse, "title">,
+  requested?: string
+): { profile: DeviceProfile; note?: string } {
+  const onScreen = deviceFromWindowTitle(window.title);
+  const wanted = requested ?? activeDeviceId;
+  if (!onScreen || onScreen === wanted) return { profile: resolveActiveDeviceProfile(requested) };
+  return {
+    profile: parseDeviceProfile(onScreen),
+    note: wanted ? `The simulator shows ${onScreen}, not ${wanted}, so ${onScreen} was used.` : undefined,
+  };
 }
 
 /** Checks a point the caller gave and turns it into display pixels. Never clicks outside the watch. */
@@ -151,7 +169,7 @@ export async function captureAndFormatScreenshot(options?: {
     );
   }
 
-  const profile = resolveActiveDeviceProfile(options?.deviceId);
+  const { profile, note } = resolveDeviceOnScreen(windowInfo, options?.deviceId);
   const rawWindowPng = await captureRawWindowPng(windowInfo.windowId, windowInfo.scale);
 
   const screenshot = await processSimulatorScreenshot({
@@ -167,7 +185,7 @@ export async function captureAndFormatScreenshot(options?: {
   const metadataText =
     `Garmin simulator screenshot captured [device: ${screenshot.deviceId}, ` +
     `view: ${screenshot.view}, dimensions: ${screenshot.width}x${screenshot.height}px` +
-    `${screenshot.savedPath ? `, saved: ${screenshot.savedPath}` : ""}].`;
+    `${screenshot.savedPath ? `, saved: ${screenshot.savedPath}` : ""}].${note ? ` ${note}` : ""}`;
 
   const mcpContent: McpToolContent[] = [
     {

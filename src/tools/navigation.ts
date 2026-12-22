@@ -12,7 +12,7 @@ import {
 import {
   bezelPointToScreenPoint,
   captureAndFormatScreenshot,
-  resolveActiveDeviceProfile,
+  resolveDeviceOnScreen,
   toWatchPoint,
   watchPointToScreenPoint,
   type McpToolContent,
@@ -68,7 +68,32 @@ export function getVirtualKeyCodeForButton(keyId: string): number | undefined {
   }
 }
 
+/**
+ * Checks a request against the watch on screen, then brings the simulator forward and
+ * reads where it is. `plan` runs first, so a bad request changes nothing on screen.
+ */
+async function aim<T>(deviceId: string | undefined, plan: (profile: DeviceProfile) => T) {
+  const before = await getWindowInfo();
+  if (!before.running) throw new Error(NOT_VISIBLE);
+  const { profile, note } = resolveDeviceOnScreen(before, deviceId);
+  const target = plan(profile);
+  // Raising can restore a minimized window, so read geometry afterwards.
+  await raiseSimulatorWindow();
+  const window = await getWindowInfo();
+  if (!window.running || !window.bounds) throw new Error(NOT_VISIBLE);
+  const { bounds, scale } = window;
+  const offset = scale ? window.contentOffset : undefined;
+  return {
+    profile, target, note: note ? ` ${note}` : "",
+    bezelToScreen: (point: Point) => bezelPointToScreenPoint(point, bounds, profile, offset, scale),
+    watchToScreen: (point: Point) => watchPointToScreenPoint(point, bounds, profile, offset, scale),
+  };
+}
+
+const NOT_VISIBLE = "Connect IQ simulator window is not running or not visible. Launch it first using launch_simulator.";
+
 interface PerformButtonPressResult {
+  note: string;
   profile: DeviceProfile;
   keyMapping: DeviceKeyMapping;
   holdDuration: number;
@@ -86,65 +111,35 @@ async function performButtonPress(options: {
   device_id?: string;
   method?: "mouse" | "key";
 }): Promise<PerformButtonPressResult> {
-  const profile = resolveActiveDeviceProfile(options.device_id);
-  const keyMapping = resolveDeviceButton(
-    profile,
-    options.button,
-    options.hold
-  );
-
-  if (!keyMapping) {
-    const available = profile.keys.map((k) => k.id).join(", ");
-    throw new Error(
-      `Button "${options.button}" not recognized on device "${profile.deviceId}". Available buttons: ${available}`
-    );
-  }
+  const { profile, target: keyMapping, note, bezelToScreen } = await aim(options.device_id, (profile) => {
+    const key = resolveDeviceButton(profile, options.button, options.hold);
+    if (!key) {
+      const available = profile.keys.map((k) => k.id).join(", ");
+      throw new Error(
+        `Button "${options.button}" not recognized on device "${profile.deviceId}". Available buttons: ${available}`
+      );
+    }
+    return key;
+  });
 
   const isLongPress = options.hold || keyMapping.isHold;
   const holdDuration = options.hold_ms ?? (isLongPress ? 1200 : 80);
-  const preferredMethod = options.method ?? "mouse";
 
-  if (preferredMethod === "key") {
+  if (options.method === "key") {
     const keyCode =
       getVirtualKeyCodeForButton(keyMapping.id) ??
       getVirtualKeyCodeForButton(options.button);
 
     if (keyCode !== undefined) {
       await sendKeyCode(keyCode, holdDuration);
-      return {
-        profile,
-        keyMapping,
-        holdDuration,
-        method: "key",
-      };
+      return { note, profile, keyMapping, holdDuration, method: "key" };
     }
     // Fall back to mouse click if keycode is not mapped
   }
 
-  // Focus can restore a minimized window, so read geometry afterwards.
-  await raiseSimulatorWindow();
-  const windowInfo = await getWindowInfo();
-  if (!windowInfo.running || !windowInfo.bounds) {
-    throw new Error(
-      "Connect IQ simulator window is not running or not visible. Launch it first using launch_simulator."
-    );
-  }
-
-  const screenPt = bezelPointToScreenPoint(
-    keyMapping.center,
-    windowInfo.bounds,
-    profile, windowInfo.scale ? windowInfo.contentOffset : undefined, windowInfo.scale
-  );
-
-  await clickScreenPoint(screenPt.x, screenPt.y, holdDuration);
-
-  return {
-    profile,
-    keyMapping,
-    holdDuration,
-    method: "mouse",
-    screenPoint: screenPt,
-  };
+  const screenPoint = bezelToScreen(keyMapping.center);
+  await clickScreenPoint(screenPoint.x, screenPoint.y, holdDuration);
+  return { note, profile, keyMapping, holdDuration, method: "mouse", screenPoint };
 }
 
 /**
@@ -174,7 +169,7 @@ export async function handlePressButton(args: {
     const statusText =
       `Pressed button "${result.keyMapping.id}" on "${result.profile.deviceId}" ` +
       `via ${result.method}${result.screenPoint ? ` at (${result.screenPoint.x}, ${result.screenPoint.y})` : ""} ` +
-      `(hold: ${result.holdDuration}ms).`;
+      `(hold: ${result.holdDuration}ms).${result.note}`;
 
     const content: McpToolContent[] = [
       {
@@ -231,6 +226,7 @@ export async function handlePressButtonSequence(args: {
 
     const executedSteps: string[] = [];
     let lastDeviceId = args.device_id;
+    let note = "";
 
     for (let i = 0; i < args.steps.length; i++) {
       const step = args.steps[i];
@@ -241,6 +237,7 @@ export async function handlePressButtonSequence(args: {
         device_id: args.device_id,
       });
       lastDeviceId = result.profile.deviceId;
+      note = result.note;
       executedSteps.push(
         `Step ${i + 1}: pressed "${result.keyMapping.id}" (${result.holdDuration}ms)`
       );
@@ -253,7 +250,7 @@ export async function handlePressButtonSequence(args: {
 
     const summaryText =
       `Executed button sequence (${args.steps.length} steps):\n` +
-      executedSteps.join("\n");
+      executedSteps.join("\n") + note.replace(" ", "\n");
 
     const content: McpToolContent[] = [
       {
@@ -302,22 +299,9 @@ export async function handleTapScreen(args: {
   isError?: boolean;
 }> {
   try {
-    const profile = resolveActiveDeviceProfile(args.device_id);
-
-    const watchPt = toWatchPoint(profile, args.x, args.y, args.normalized);
-
-    await raiseSimulatorWindow();
-    const windowInfo = await getWindowInfo();
-    if (!windowInfo.running || !windowInfo.bounds) {
-      throw new Error(
-        "Connect IQ simulator window is not running or not visible. Launch it first using launch_simulator."
-      );
-    }
-    const screenPt = watchPointToScreenPoint(
-      watchPt,
-      windowInfo.bounds,
-      profile, windowInfo.scale ? windowInfo.contentOffset : undefined, windowInfo.scale
-    );
+    const { profile, target: watchPt, note, watchToScreen } = await aim(args.device_id,
+      (profile) => toWatchPoint(profile, args.x, args.y, args.normalized));
+    const screenPt = watchToScreen(watchPt);
 
     await clickScreenPoint(screenPt.x, screenPt.y, 80);
 
@@ -325,7 +309,7 @@ export async function handleTapScreen(args: {
       `Tapped screen on "${profile.deviceId}" at display point (${watchPt.x}, ${watchPt.y})` +
       ` [screen point (${screenPt.x}, ${screenPt.y})]` +
       (!profile.display.isTouch ? " (Note: device display is not marked touch-enabled)" : "") +
-      ".";
+      `.${note}`;
 
     const content: McpToolContent[] = [
       {
@@ -372,29 +356,10 @@ export async function handleSwipeScreen(args: {
   isError?: boolean;
 }> {
   try {
-    const profile = resolveActiveDeviceProfile(args.device_id);
-    const { startWatch, endWatch, durationMs } = computeSwipePoints(
-      profile,
-      args.direction
-    );
-
-    await raiseSimulatorWindow();
-    const windowInfo = await getWindowInfo();
-    if (!windowInfo.running || !windowInfo.bounds) {
-      throw new Error(
-        "Connect IQ simulator window is not running or not visible. Launch it first using launch_simulator."
-      );
-    }
-    const startScreen = watchPointToScreenPoint(
-      startWatch,
-      windowInfo.bounds,
-      profile, windowInfo.scale ? windowInfo.contentOffset : undefined, windowInfo.scale
-    );
-    const endScreen = watchPointToScreenPoint(
-      endWatch,
-      windowInfo.bounds,
-      profile, windowInfo.scale ? windowInfo.contentOffset : undefined, windowInfo.scale
-    );
+    const { profile, target: { startWatch, endWatch, durationMs }, note, watchToScreen } = await aim(args.device_id,
+      (profile) => computeSwipePoints(profile, args.direction));
+    const startScreen = watchToScreen(startWatch);
+    const endScreen = watchToScreen(endWatch);
 
     await dragScreenPoints(
       startScreen.x,
@@ -406,7 +371,7 @@ export async function handleSwipeScreen(args: {
 
     const statusText =
       `Swiped ${args.direction} on "${profile.deviceId}" from display (${startWatch.x}, ${startWatch.y}) ` +
-      `to (${endWatch.x}, ${endWatch.y}) over ${durationMs}ms.`;
+      `to (${endWatch.x}, ${endWatch.y}) over ${durationMs}ms.${note}`;
 
     const content: McpToolContent[] = [
       {
@@ -456,29 +421,16 @@ export async function handleHoldScreen(args: {
   isError?: boolean;
 }> {
   try {
-    const profile = resolveActiveDeviceProfile(args.device_id);
-
-    const watchPt = toWatchPoint(profile, args.x, args.y, args.normalized);
-
-    await raiseSimulatorWindow();
-    const windowInfo = await getWindowInfo();
-    if (!windowInfo.running || !windowInfo.bounds) {
-      throw new Error(
-        "Connect IQ simulator window is not running or not visible. Launch it first using launch_simulator."
-      );
-    }
-    const screenPt = watchPointToScreenPoint(
-      watchPt,
-      windowInfo.bounds,
-      profile, windowInfo.scale ? windowInfo.contentOffset : undefined, windowInfo.scale
-    );
+    const { profile, target: watchPt, note, watchToScreen } = await aim(args.device_id,
+      (profile) => toWatchPoint(profile, args.x, args.y, args.normalized));
+    const screenPt = watchToScreen(watchPt);
 
     const duration = args.duration_ms ?? 1000;
     await clickScreenPoint(screenPt.x, screenPt.y, duration);
 
     const statusText =
       `Held screen touch on "${profile.deviceId}" at display (${watchPt.x}, ${watchPt.y}) ` +
-      `for ${duration}ms.`;
+      `for ${duration}ms.${note}`;
 
     const content: McpToolContent[] = [
       {

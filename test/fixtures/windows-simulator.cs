@@ -5,7 +5,7 @@ public class SimulatorFixture : Form {
     readonly string mode;
     public SimulatorFixture(string mode) {
         this.mode = mode;
-        Text = "Simulator test fixture";
+        Text = "CIQ Simulator - Fixture Forerunner® (1.0.0)";
         Width = 420;
         Height = 260;
         if (mode == "maximized") WindowState = FormWindowState.Maximized;

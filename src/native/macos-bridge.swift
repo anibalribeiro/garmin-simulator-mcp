@@ -4,15 +4,25 @@ import ApplicationServices
 import Foundation
 import Vision
 
-// Helper to output JSON to stdout
-func printJSON(_ object: Any) {
-    if let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
-       let str = String(data: data, encoding: .utf8) {
-        print(str)
-    } else {
-        print("{\"error\":\"Failed to serialize JSON\"}")
+// Each command answers once with printJSON. One-shot use prints that answer; `serve` sends it back.
+var response: Any = ["ok": false, "error": "The command gave no answer"]
+
+func printJSON(_ object: Any) { response = object }
+
+func jsonData(_ object: Any) -> Data {
+    return (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
+        ?? Data("{\"ok\":false,\"error\":\"Failed to serialize JSON\"}".utf8)
+}
+
+/// Waits while the run loop runs. Without it, AppKit's view of other apps never updates.
+func pause(_ seconds: Double) {
+    let end = Date().addingTimeInterval(seconds)
+    while end.timeIntervalSinceNow > 0 {
+        if CFRunLoopRunInMode(.defaultMode, end.timeIntervalSinceNow, false) == .finished { usleep(5_000) }
     }
 }
+
+func isAlive(_ pid: pid_t) -> Bool { return kill(pid, 0) == 0 || errno == EPERM }
 
 func getPermissions() -> [String: Bool] {
     let screenRecording = CGPreflightScreenCaptureAccess()
@@ -24,14 +34,16 @@ func getPermissions() -> [String: Bool] {
 }
 
 func findSimulatorApp() -> NSRunningApplication? {
+    // The list can still hold an app that just ended.
+    let running = NSWorkspace.shared.runningApplications.filter { isAlive($0.processIdentifier) }
     // 1. By bundle identifier
-    for app in NSWorkspace.shared.runningApplications {
+    for app in running {
         if app.bundleIdentifier == "com.garmin.connectiq.simulator" {
             return app
         }
     }
     // 2. By localized name or path
-    for app in NSWorkspace.shared.runningApplications {
+    for app in running {
         if let name = app.localizedName, (name == "Connect IQ Device Simulator" || name == "simulator") {
             if let path = app.bundleURL?.path ?? app.executableURL?.path, path.contains("ConnectIQ") || path.contains("connectiq") {
                 return app
@@ -114,6 +126,9 @@ func handleWindowInfo() {
        let boundsDict = win[kCGWindowBounds as String] as? [String: Any],
        let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) {
         response["windowId"] = windowId
+        // Without Screen Recording permission the window list has no names; Accessibility does.
+        if let title = win[kCGWindowName as String] as? String, !title.isEmpty { response["title"] = title }
+        else if let window = findWindow(AXUIElementCreateApplication(pid), title: "CIQ Simulator") { response["title"] = getAXTitle(element: window) }
         response["bounds"] = [
             "x": bounds.origin.x,
             "y": bounds.origin.y,
@@ -144,6 +159,41 @@ func handleActivate() {
     printJSON(["ok": success])
 }
 
+/// The app that would get a click at this point.
+func ownerAt(_ point: CGPoint) -> pid_t? {
+    var element: AXUIElement?
+    var pid: pid_t = 0
+    if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &element) == .success,
+       let element = element, AXUIElementGetPid(element, &pid) == .success { return pid }
+    // Some windows hide their contents from Accessibility: take the frontmost normal window there.
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    for window in windows where window[kCGWindowLayer as String] as? Int == 0 {
+        if let dict = window[kCGWindowBounds as String] as? [String: Any], let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary),
+           bounds.contains(point) { return window[kCGWindowOwnerPID as String] as? pid_t }
+    }
+    return nil
+}
+
+/// Brings the simulator forward and makes sure it, and nothing on top of it, will get the input:
+/// the mouse at every given point, or the keyboard if there are none. Returns why not, if so.
+func inputBlocked(at points: [CGPoint]) -> String? {
+    guard AXIsProcessTrusted() else { return "Accessibility permission not granted; no input was sent." }
+    guard let app = findSimulatorApp() else { return "Connect IQ simulator is not running; no input was sent." }
+    let simulator = app.processIdentifier
+    _ = activateApp(app)
+    pause(0.06)
+    var other: pid_t?
+    let end = Date().addingTimeInterval(1)
+    repeat {
+        let owners = points.isEmpty ? [NSWorkspace.shared.frontmostApplication?.processIdentifier] : points.map(ownerAt)
+        guard let wrong = owners.first(where: { $0 != simulator }) else { return nil }
+        other = wrong
+        pause(0.05)
+    } while end.timeIntervalSinceNow > 0
+    let name = other.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } ?? "another app"
+    return "The simulator is covered by \(name); no input was sent."
+}
+
 func handleClick(args: [String]) {
     var x: Double? = nil
     var y: Double? = nil
@@ -171,12 +221,8 @@ func handleClick(args: [String]) {
         return
     }
     
-    if let app = findSimulatorApp() {
-        _ = activateApp(app)
-    }
-    usleep(60_000) // 60ms
-    
     let pt = CGPoint(x: targetX, y: targetY)
+    if let reason = inputBlocked(at: [pt]) { printJSON(["ok": false, "error": reason]); return }
     
     let moveEvent = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)
     moveEvent?.post(tap: .cghidEventTap)
@@ -227,13 +273,9 @@ func handleDrag(args: [String]) {
         return
     }
     
-    if let app = findSimulatorApp() {
-        _ = activateApp(app)
-    }
-    usleep(60_000) // 60ms
-    
     let startPt = CGPoint(x: startX, y: startY)
     let endPt = CGPoint(x: endX, y: endY)
+    if let reason = inputBlocked(at: [startPt, endPt]) { printJSON(["ok": false, "error": reason]); return }
     
     let moveEvent = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: startPt, mouseButton: .left)
     moveEvent?.post(tap: .cghidEventTap)
@@ -282,11 +324,7 @@ func handleKey(args: [String]) {
         return
     }
     
-    if let app = findSimulatorApp() {
-        _ = activateApp(app)
-    }
-    usleep(60_000) // 60ms
-    
+    if let reason = inputBlocked(at: []) { printJSON(["ok": false, "error": reason]); return }
     let downEvent = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(keyCode), keyDown: true)
     downEvent?.post(tap: .cghidEventTap)
     
@@ -567,11 +605,45 @@ func handleUIAction(args: [String]) {
     printJSON(["ok": result == .success, "AXError": result.rawValue])
 }
 
+/// Runs one command and returns its answer.
+func run(_ args: [String]) -> Any {
+    response = ["ok": false, "error": "The command gave no answer"]
+    dispatch(args)
+    return response
+}
+
+/// One request and one response per line, each the base64 of UTF-8 JSON. Ends with its input.
+func serve() -> Never {
+    Thread.detachNewThread {
+        while let line = readLine() {
+            // On the main queue, with the main run loop running, so AppKit stays up to date.
+            DispatchQueue.main.async {
+                autoreleasepool {
+                    guard let data = Data(base64Encoded: line),
+                          let request = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                          let id = request["id"], let args = request["args"] as? [String] else { return }
+                    let answer = jsonData(["id": id, "result": run(args)]).base64EncodedString() + "\n"
+                    FileHandle.standardOutput.write(Data(answer.utf8))
+                }
+            }
+        }
+        // Queued behind the last command, so a held button is released first.
+        DispatchQueue.main.async { exit(0) }
+    }
+    while true { pause(3600) }
+}
+
 func main() {
     let args = Array(CommandLine.arguments.dropFirst())
+    if args.first == "serve" { serve() }
+    print(String(decoding: jsonData(run(args)), as: UTF8.self))
+    if let answer = response as? [String: Any], answer["unknownCommand"] != nil { exit(1) }
+}
+
+func dispatch(_ args: [String]) {
     guard let cmd = args.first else {
-        printJSON(["error": "No command specified. Usage: macos-bridge <window-info|activate|click|drag|key|menu> [options]"])
-        exit(1)
+        printJSON(["ok": false, "unknownCommand": true, "error": "No command specified. Usage: macos-bridge <serve|window-info|activate|raise|click|drag|key|menu|ui-tree|ui-action|storage-close|terminate|ocr> [options]"])
+        return
     }
     
     let subArgs = Array(args.dropFirst())
@@ -598,11 +670,15 @@ func main() {
         handleRaise()
     case "terminate":
         if let app = findSimulatorApp() {
-            let sent = subArgs.contains("--force") ? app.forceTerminate() : app.terminate()
-            var waited = 0
-            while !app.isTerminated && waited < 2000 { usleep(100_000); waited += 100 }
-            printJSON(["ok": sent && app.isTerminated, "pid": app.processIdentifier,
-                       "terminated": app.isTerminated, "waitedMs": waited])
+            let pid = app.processIdentifier
+            _ = subArgs.contains("--force") ? app.forceTerminate() : app.terminate()
+            // Ask the system, not NSRunningApplication, whose state lags behind.
+            let started = Date()
+            while isAlive(pid) && Date().timeIntervalSince(started) < 8 { pause(0.05) }
+            let ended = !isAlive(pid)
+            var answer: [String: Any] = ["ok": ended, "pid": pid, "terminated": ended, "waitedMs": Int(Date().timeIntervalSince(started) * 1000)]
+            if !ended { answer["error"] = "The simulator did not close within 8 seconds. A dialog may be open; force ends it without saving." }
+            printJSON(answer)
         } else { printJSON(["ok": true, "alreadyStopped": true]) }
     case "ocr":
         guard let file = subArgs.first else { printJSON(["ok": false, "error": "Missing image path"]); return }
@@ -621,8 +697,7 @@ func main() {
             printJSON(["ok": true, "lines": lines])
         } catch { printJSON(["ok": false, "error": String(describing: error)]) }
     default:
-        printJSON(["error": "Unknown command: \(cmd)"])
-        exit(1)
+        printJSON(["ok": false, "unknownCommand": true, "error": "Unknown command: \(cmd)"])
     }
 }
 

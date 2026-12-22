@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { helperCommand } from "../src/simulator/bridge.js";
+import { NativeHelper } from "../src/simulator/native-helper.js";
 
 const exec = promisify(execFile);
 const repo = fileURLToPath(new URL("../", import.meta.url));
@@ -17,7 +19,11 @@ async function run() {
   const expected = path.join(root, "sdk", "simulator.exe");
   const unrelated = path.join(root, "unrelated", "simulator.exe");
   const processes: ChildProcess[] = [];
-  const bridge = async (args: string[]) => {
+  // Everything runs through one long-lived helper, as in the server.
+  let starts = 0;
+  const helper = new NativeHelper(() => { starts++; const [command, args] = helperCommand(); return spawn(command, args); });
+  const bridge = (args: string[]) => helper.call(args, 15_000, expected);
+  const oneShot = async (args: string[]) => {
     const { stdout } = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
       "-File", path.join(repo, "src/native/windows-bridge.ps1"), encode(JSON.stringify(args)), expected]);
     return JSON.parse(stdout.trim());
@@ -53,6 +59,9 @@ async function run() {
 
     const main = await start(expected, "maximized");
     const before = await bridge(["window-info"]);
+    assert.equal(before.title, "CIQ Simulator - Fixture Forerunner® (1.0.0)");
+    assert.equal((await oneShot(["window-info"])).title, before.title);
+    console.log("PASS reads the window title intact, in serve and one-shot modes");
     assert.equal(before.pid, main.pid, `bridge said ${JSON.stringify(before)} for ${expected}`);
     const focused = await bridge(["raise"]);
     assert.equal(typeof focused.foregroundWindowId, "number", focused.error);
@@ -103,7 +112,19 @@ async function run() {
     assert.ok(find((await bridge(["ui-tree", "4"])).tree, "Modify Object Store"));
     await stop(held);
     console.log("PASS closes owned storage editor and rejects unsuccessful cancellation");
+
+    const closing = await start(expected);
+    const ended = await bridge(["terminate"]);
+    assert.equal(ended.ok, true, ended.error);
+    assert.equal(ended.pid, closing.pid);
+    assert.equal((await bridge(["window-info"])).running, false);
+    const started = Date.now();
+    for (let i = 0; i < 10; i++) await bridge(["window-info"]);
+    console.log(`PASS closes the simulator; 10 more calls took ${Date.now() - started} ms`);
+    assert.equal(starts, 1);
+    console.log("PASS one helper process served every call");
   } finally {
+    helper.dispose();
     for (const child of processes) await stop(child);
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
     await fs.rm(root, { recursive: true, force: true });

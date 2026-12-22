@@ -73,6 +73,8 @@ export interface WindowInfoResponse {
   running: boolean;
   pid?: number;
   windowId?: number;
+  /** For example "CIQ Simulator - Venu® 3 (6.0.3)"; names the watch on screen. */
+  title?: string;
   bounds?: Rect;
   contentOffset?: Point;
   scale?: number;

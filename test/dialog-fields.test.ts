@@ -78,7 +78,7 @@ test("editDialog fills fields, presses OK and reports before and after", async (
     after: { "Battery Percentage": 15, "Days Remaining": 5, "Battery Charging": true },
     pressed: "OK", dialogOpen: false,
   });
-  assert.deepEqual(actions(fake), [["0.0", "set", "15"], ["0.6", "AXPress"], ["0.8", "AXPress"]]);
+  assert.deepEqual(actions(fake), [["0.0", "focus"], ["0.0", "set", "15"], ["0.6", "AXPress"], ["0.8", "focus"], ["0.8", "AXPress"]]);
 });
 
 test("a dialog that applies with Save uses that", async () => {
@@ -169,6 +169,22 @@ test("an edit that was applied but cannot be checked is not reported as failed",
   const report = JSON.parse((result.content[0] as { text: string }).text);
   assert.equal(report.after["Battery Percentage"], 15);
   assert.match(report.note, /OK was pressed.*could not be checked.*Simulation Warning!/s);
+});
+
+test("a typed value is left before OK, as a simulator behind other windows only takes it then", async () => {
+  let kept = "50.0", typed = "", focused = "";
+  const fake = new FakeSimulator(REAL_MENU.map((entry) => ({ ...entry })));
+  fake.find(...BATTERY).onPress = () => { const dialog = recorded("battery"); dialog.children![0].AXValue = kept; fake.dialogs = [dialog]; };
+  fake.onAction = (node, action, value) => {
+    const path = node.path.join(".");
+    if (action === "set") typed = value!;
+    if (action !== "focus") return;
+    if (focused === "0.0" && path !== "0.0") kept = typed;
+    focused = path;
+  };
+  const result = await handleEditDialog({ menu_path: BATTERY, fields: { "Battery Percentage": 15 } }, fake.run);
+  const report = JSON.parse((result.content[0] as { text: string }).text);
+  assert.deepEqual([report.after["Battery Percentage"], report.note], [15, undefined]);
 });
 
 test("trigger_background_event picks from the dialog's own events", async () => {

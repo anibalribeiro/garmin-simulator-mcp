@@ -59,6 +59,20 @@ test("stop_app waits for a menu that is greyed out just after a warning closed",
   assert.equal((await stopApp(manager, fake.run)).appClosed, true);
 });
 
+test("stop_app ends the launcher even if pressing Kill App fails", async () => {
+  const { manager, fake } = await running();
+  const dies = async (args: string[]) => {
+    if (args[0] === "menu") throw new Error("The native helper stopped unexpectedly.");
+    return fake.run(args);
+  };
+  const result = await stopApp(manager, dies);
+  assert.deepEqual([result.stopped, result.launcherStopped, result.appClosed], [true, true, false]);
+  assert.match(result.note!, /still be on the watch.*helper stopped unexpectedly/s);
+  assert.equal(manager.isAppRunning(), false);
+  const refused = await stopApp(manager, async (args) => args[0] === "menu" ? { ok: false, error: "No such item." } : fake.run(args));
+  assert.match(refused.note!, /could not be pressed.*No such item/s, "nothing was pressed, so it must not say so");
+});
+
 test("stop_app without a simulator only ends the launcher", async () => {
   const { manager } = await running();
   const gone = async () => ({ ok: false, error: "Connect IQ simulator is not running" });

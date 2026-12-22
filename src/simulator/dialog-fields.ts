@@ -149,6 +149,9 @@ function share({ label, controls }: Field, value: FieldValue): FieldValue[] {
   return parts;
 }
 
+/** Not every control takes the focus, and most dialogs work without it. */
+const focus = (node: UiNode, run: Native) => native(run, ["ui-action", node.path.join("."), "focus"]).catch(() => {});
+
 async function setControl(node: UiNode, value: FieldValue, run: Native): Promise<FieldValue> {
   const act = (action: string, ...values: string[]) => native(run, ["ui-action", node.path.join("."), action, ...values]);
   const kind = controlKind(node);
@@ -157,6 +160,7 @@ async function setControl(node: UiNode, value: FieldValue, run: Native): Promise
   } else if (kind === "date") {
     await act("set-date", String(value));
   } else if (kind === "text") {
+    await focus(node, run);
     await act("set", String(value));
   } else {
     // The control knows its choices only once it is open, so a refusal lists them.
@@ -249,7 +253,10 @@ export async function editDialog(
     }
     const after = readDialogFields(node);
 
-    await native(run, ["ui-action", findButton(node, pressed).path.join("."), "AXPress"]);
+    const target = findButton(node, pressed);
+    // While another app is in front, the simulator takes a typed value only once its field loses the focus.
+    if (plan.some(({ label }) => findControls(node, label).some((control) => controlKind(control) === "text"))) await focus(target, run);
+    await native(run, ["ui-action", target.path.join("."), "AXPress"]);
     const applies = /^(apply|save)$/.test(normalTitle(pressed));
     const closes = /^(ok|cancel)$/.test(normalTitle(pressed));
     let open = await current();

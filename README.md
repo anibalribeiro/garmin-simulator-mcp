@@ -142,7 +142,7 @@ A step is an object with an `action` and that action's arguments:
 - A `wait_for` step also counts what the last action already caused, even with screenshots in between.
 - A crash fails the scenario at the step where it shows, with or without `assert_no_errors`.
 
-In `test_on_devices`, `{device}` in `baseline_path` becomes the device ID, so each watch has its own baseline.
+In `test_on_devices`, `{device}` in `baseline_path` and `save_path` becomes the device ID, so each watch has its own baseline, and relative paths start from `project_dir`. Everywhere else a relative picture path starts from the server's folder, so give an absolute one.
 
 ### 5. Environment & Menus
 

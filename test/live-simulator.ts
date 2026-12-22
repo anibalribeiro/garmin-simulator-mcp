@@ -126,6 +126,30 @@ try {
     assert.ok(failed && /outside/.test(text), text);
   });
 
+  await check("a dialog filled by its labels reaches the app", async () => {
+    const after = await cursor();
+    const { after: kept } = await call("edit_simulator_dialog", { menu_path: ["Settings", "Set Battery Status"], fields: { "Battery Percentage": 33 } });
+    assert.equal(kept["Battery Percentage"], 33);
+    await call("wait_for", { for: "log", text: "BATTERY 33 ", after });
+  });
+
+  await check("a background event is sent", async () => {
+    const { text } = await call("trigger_background_event", { event: "Temporal Event" });
+    assert.match(text, /Sent "Temporal Event"/);
+    return text.match(/to "[^"]*"/)?.[0];
+  });
+
+  await check("a picture matches itself, and not another battery level", async () => {
+    const picture = { baseline_path: path.join(folder, "battery.png") };
+    await call("compare_screenshot", { ...picture, update_baseline: true });
+    const same = await call("compare_screenshot", picture);
+    await call("set_simulator_settings", { changes: { battery_percent: 88 } });
+    await call("wait_for", { for: "log", text: "BATTERY 88 " , after: 0 });
+    const other = await call("compare_screenshot", { ...picture, max_diff_percent: 0.1 }, true);
+    assert.deepEqual([same.passed, other.passed], [true, false], other.text);
+    return `${same.diffPercent}% and ${other.diffPercent}%`;
+  });
+
   await check("memory", async () => {
     const { currentKb, peakKb, limitKb } = await call("get_memory_usage");
     assert.ok(currentKb > 0 && peakKb >= currentKb && limitKb > peakKb);
@@ -137,6 +161,17 @@ try {
     if (!report.supported) throw new Skip(report.reason);
     assert.deepEqual([report.passed, report.restored], [true, true], report.text);
     return `${report.luminancePercent}%`;
+  });
+
+  await check("a run on a device list builds, launches and saves its pictures", async () => {
+    const project = path.join(folder, "watchface");
+    const { passed, results, text } = await call("test_on_devices", {
+      project_dir: project, device_ids: [deviceId], developer_key_path: "../key.der",
+      steps: [{ action: "assert_no_errors" }, { action: "get_screenshot", save_path: "{device}.png" }],
+    });
+    assert.equal(passed, true, text);
+    assert.ok((await fs.stat(path.join(project, `${deviceId}.png`))).size > 0);
+    return `${results[0].memory.peakKb} kB at most`;
   });
 
   await check("always-on fails for a bright face", async () => {

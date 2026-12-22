@@ -72,6 +72,18 @@ test("run_app closes the old app, then shows the new one or says nothing appeare
   }
 });
 
+test("run_app with a missing file leaves the running app alone", async () => {
+  const fake = new FakeSimulator(REAL_MENU.map((entry) => ({ ...entry })));
+  setActiveDeviceId("testsquare");
+  const result = await handleRunApp({ prg_path: path.join(project, "missing.prg"), device_id: "testround" }, { run: fake.run });
+  assert.equal(result.isError, true);
+  const report = JSON.parse((result.content[0] as { text: string }).text);
+  assert.deepEqual([report.launched, report.deviceId], [false, "testround"]);
+  assert.match(report.fatalError, /missing\.prg.*running app was left/s);
+  assert.deepEqual(fake.presses(), []);
+  assert.equal(getActiveDeviceId(), "testsquare");
+});
+
 test("an unknown device is refused before anything runs and stays inactive", async () => {
   setActiveDeviceId("testround");
   const { cursor } = processManager.appLogs;

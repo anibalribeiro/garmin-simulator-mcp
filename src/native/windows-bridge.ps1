@@ -184,6 +184,15 @@ public static class GarminWin {
    return PostMessage(window, 0x111, new UIntPtr(id), IntPtr.Zero); // WM_COMMAND
  }
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, UIntPtr w, IntPtr l);
+ [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT p);
+ [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr h, uint flags);
+ // The window that would get a click at this point instead of the watch's; null if there is none.
+ public static string CoverAt(IntPtr watch, int x, int y) {
+   IntPtr top = GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2); // GA_ROOT
+   if (top == watch) return null;
+   string title = Title(top);
+   return title == "" ? "another window" : title;
+ }
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
  [DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, UIntPtr e);
@@ -228,6 +237,11 @@ function inputWindow {
   $process=win
   if ([GarminWin]::GetForegroundWindow() -ne $process.Watch) { throw 'Simulator is not the foreground window; no input was sent. Bring its main window to the foreground and retry.' }
   return $process
+}
+# The mouse acts on whatever is on top at a point, which can be a window that always stays on top.
+function uncovered($process,$x,$y) {
+  $cover=[GarminWin]::CoverAt($process.Watch,$x,$y)
+  if ($null -ne $cover) { throw "The simulator is covered by ""$cover""; no input was sent." }
 }
 function root($p) { [System.Windows.Automation.AutomationElement]::FromHandle($p.Watch) }
 # The simulator's windows, the watch first. Windows opened from another one appear inside it.
@@ -302,8 +316,8 @@ function run {
  }
  { $_ -in 'activate','raise' } { output (focusWindow (win)) }
  'capture' { $p=win; if ($p.Watch.ToInt64() -ne [long]$a[1]) { throw 'Simulator window changed' }; $r=New-Object GarminWin+RECT; [void][GarminWin]::GetWindowRect($p.Watch,[ref]$r); $s=[double]::Parse($a[3],[System.Globalization.CultureInfo]::InvariantCulture); $b=New-Object System.Drawing.Bitmap ([int](($r.Right-$r.Left)/$s)),([int](($r.Bottom-$r.Top)/$s)); $g=[System.Drawing.Graphics]::FromImage($b); try { $dc=$g.GetHdc(); try { if (![GarminWin]::PrintWindow($p.Watch,$dc,2)) { throw 'Unable to capture simulator window' } } finally { $g.ReleaseHdc($dc) }; $b.Save([string]$a[2],[System.Drawing.Imaging.ImageFormat]::Png) } finally { $g.Dispose(); $b.Dispose() }; output @{ok=$true} }
- 'click' { [void](inputWindow); [void][GarminWin]::SetCursorPos([int](opt '--x' 0),[int](opt '--y' 0)); [GarminWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero); try { Start-Sleep -Milliseconds ([int](opt '--hold-ms' 80)) } finally { [GarminWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }; output @{ok=$true} }
- 'drag' { [void](inputWindow); $x1=[int](opt '--x1' 0); $y1=[int](opt '--y1' 0); $x2=[int](opt '--x2' 0); $y2=[int](opt '--y2' 0); $duration=[Math]::Max(20,[int](opt '--duration-ms' 400)); [void][GarminWin]::SetCursorPos($x1,$y1); [GarminWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero); try { for ($i=1;$i -le 20;$i++) { [void][GarminWin]::SetCursorPos([int]($x1+($x2-$x1)*$i/20),[int]($y1+($y2-$y1)*$i/20)); Start-Sleep -Milliseconds ([int]($duration/20)) } } finally { [GarminWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }; output @{ok=$true} }
+ 'click' { $p=inputWindow; $x=[int](opt '--x' 0); $y=[int](opt '--y' 0); uncovered $p $x $y; [void][GarminWin]::SetCursorPos($x,$y); [GarminWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero); try { Start-Sleep -Milliseconds ([int](opt '--hold-ms' 80)) } finally { [GarminWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }; output @{ok=$true} }
+ 'drag' { $p=inputWindow; $x1=[int](opt '--x1' 0); $y1=[int](opt '--y1' 0); $x2=[int](opt '--x2' 0); $y2=[int](opt '--y2' 0); $duration=[Math]::Max(20,[int](opt '--duration-ms' 400)); uncovered $p $x1 $y1; uncovered $p $x2 $y2; [void][GarminWin]::SetCursorPos($x1,$y1); [GarminWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero); try { for ($i=1;$i -le 20;$i++) { [void][GarminWin]::SetCursorPos([int]($x1+($x2-$x1)*$i/20),[int]($y1+($y2-$y1)*$i/20)); Start-Sleep -Milliseconds ([int]($duration/20)) } } finally { [GarminWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }; output @{ok=$true} }
  'key' { [void](inputWindow); $v=[byte](opt '--code' 0); [GarminWin]::keybd_event($v,0,0,[UIntPtr]::Zero); try { Start-Sleep -Milliseconds ([int](opt '--hold-ms' 80)) } finally { [GarminWin]::keybd_event($v,0,2,[UIntPtr]::Zero) }; output @{ok=$true} }
  'menu-list' { $items=[GarminWin]::ListMenu((win).Watch); if (!$items.Count) { throw "The simulator's menu bar could not be read" }; output @{ok=$true; items=$items} }
  'menu' { $path=[string[]]@($a[2..($a.Count-1)]); if (![GarminWin]::PressMenu((win).Watch,$path)) { throw 'Unable to invoke menu item' }; output @{ok=$true; path=$path} }

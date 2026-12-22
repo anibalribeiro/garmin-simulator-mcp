@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { locateGarminSdk } from "../config/sdk-locator.js";
 import {
@@ -5,7 +6,7 @@ import {
   parseDeviceProfile,
 } from "../metadata/device-parser.js";
 import { getWindowInfo, runBridgeCommand } from "../simulator/bridge.js";
-import { describeDialog, listDialogs, sleep, type Native } from "../simulator/dialogs.js";
+import { describeDialog, listDialogs, native, sleep, type Native } from "../simulator/dialogs.js";
 import { parseDiagnostics } from "../simulator/diagnostics.js";
 import { listMenu, usableMenu } from "../simulator/menu.js";
 import { processManager, type ActiveApp, type BuildResult } from "../simulator/process-manager.js";
@@ -308,6 +309,11 @@ export async function handleRunApp(args: {
   try {
     const sdkPaths = locateGarminSdk();
     const { deviceId } = resolveActiveDeviceProfile(args.device_id);
+    const prgPath = path.resolve(args.prg_path);
+    if (!fs.existsSync(prgPath)) {
+      const fatalError = `Executable .prg file not found at ${prgPath}. Any running app was left as it is.`;
+      return textResult(JSON.stringify({ launched: false, startupConfirmed: false, fatalError, deviceId, initialLogs: [] }, null, 2), true);
+    }
     setActiveDeviceId(deviceId);
 
     // With the old app gone, whatever shows next is the new one. Otherwise a failed launch
@@ -321,7 +327,7 @@ export async function handleRunApp(args: {
       .catch(() => undefined);
 
     const result = await processManager.runAppInSimulator(sdkPaths, {
-      prgPath: path.resolve(args.prg_path),
+      prgPath,
       deviceId,
       waitMs: args.wait_ms ?? appearWithinMs,
       appeared: args.wait_ms === undefined ? (cancelled) => waitForApp(look, deviceId, before, cancelled) : undefined,
@@ -370,19 +376,22 @@ export async function stopApp(
   const listed = await listMenu(run).catch(() => undefined); // Fails when the simulator is not running.
   const menu = listed && await usableMenu(run).catch(() => listed);
   const killApp = menu?.find((item) => item.path.join(">") === "File>Kill App" && item.enabled);
-  let appClosed = false;
+  let appClosed = false, failure: string | undefined;
   if (killApp) {
-    await run(["menu", "--path", ...killApp.path]);
-    for (let waited = 0; busy && waited < 2000 && !(appClosed = !manager.isBusy()); waited += 50) await sleep(50);
+    // Whatever happens here, the launcher must still be ended.
+    failure = await native(run, ["menu", "--path", ...killApp.path]).then(() => undefined, (error: Error) => error.message);
+    for (let waited = 0; !failure && busy && waited < 2000 && !(appClosed = !manager.isBusy()); waited += 50) await sleep(50);
   }
   await manager.stopActiveApp();
   const result: StopResult = { stopped: busy, launcherStopped: busy, appClosed };
   if (busy && menu && !appClosed) {
     const dialogs = await listDialogs(run).catch(() => []);
     result.note = "The app may still be on the watch." +
+      (failure ? ` File > Kill App could not be pressed: ${failure}` : "") +
       (dialogs.length ? ` This dialog is open and may block the menu: ${dialogs.map(describeDialog).join("; ")}.` : "");
   } else if (killApp && !busy) {
-    result.note = "This server had started no app. File > Kill App was pressed, in case another one was running.";
+    result.note = "This server had started no app. " +
+      (failure ? `File > Kill App could not be pressed: ${failure}` : "File > Kill App was pressed, in case another one was running.");
   }
   return result;
 }

@@ -8,7 +8,7 @@ On Windows it also opens temporary native test windows to check executable match
 
 `npm run test:live [-- DEVICE_ID]` runs the tools against the real simulator, on macOS or Windows. It says so and waits three seconds before it uses the mouse and keyboard, and it refuses to start while another session holds the simulator. It needs the SDK, the watch's device files and, on macOS, both permissions.
 
-It builds two small watch faces (`test/fixtures/watchface*`) with a temporary key, then checks launching, battery and phone settings, where a long press lands, memory, always-on mode, blocked menus, and stopping. Each line is `PASS`, `FAIL` or `SKIP` with the reason. It puts back the settings it changed, and closes the simulator only if it opened it.
+It builds two small watch faces (`test/fixtures/watchface*`) with a temporary key, then checks launching, battery and phone settings, where a long press lands, filling a dialog, background events, comparing pictures, memory, a run on a device list, always-on mode, input and menus behind a warning, and stopping. Each line is `PASS`, `FAIL` or `SKIP` with the reason. It puts back the settings it changed, and closes the simulator only if it opened it.
 
 It passed on macOS with SDK 9.2.0 on fr970 (2026-12-22). It has not been run on Windows.
 
@@ -22,7 +22,7 @@ It passed on macOS with SDK 9.2.0 on fr970 (2026-12-22). It has not been run on 
 - Exactly one SDK `RESULTS` table, `Ran N test(s)` count and terminal summary.
 - At least one executed test and one named table result per executed test.
 - Consistent passed/failed/error counts, no duplicate names and no conflicting error/verdict output.
-- Zero failed/error tests, normal zero exit and no timeout.
+- Zero failed/error tests, no signal and no timeout, and exit code 0. SDK 9.3.0 ends passing runs with exit code 1; that is accepted too, and reported as `exitCodeWarning`.
 
 Unrecognized output is incomplete, not success. If a later SDK uses a different format, add real output fixtures and corresponding parser tests before accepting it. The parser regression samples currently follow Garmin's documented output; no Mood Check-in test output has yet been obtained because its source does not compile.
 

@@ -10,7 +10,7 @@ import { createServer } from "../src/index.js";
 import { ActionQueue } from "../src/simulator/action-queue.js";
 import { SessionLock } from "../src/simulator/session-lock.js";
 import { LogBuffer } from "../src/simulator/log-buffer.js";
-import { textResult, type ToolResult } from "../src/tools/define.js";
+import { textResult, type Stopped, type ToolResult } from "../src/tools/define.js";
 import { handleRunScenario, runScenario, TOOL_ACTIONS, type ScenarioStep, type StepTool } from "../src/tools/scenario.js";
 
 let root: string;
@@ -20,14 +20,14 @@ after(() => fs.rm(root, { recursive: true, force: true }));
 const image = (value: string): ToolResult => ({ content: [{ type: "text", text: "Shown." }, { type: "image", data: Buffer.from(value).toString("base64"), mimeType: "image/png" }] });
 
 /** Runs steps against a fake simulator that answers from `answers`, by action. */
-async function run(steps: ScenarioStep[], answers: Record<string, (args: any) => ToolResult | Promise<ToolResult>> = {}, { logs = new LogBuffer(100), timeout_ms = undefined as number | undefined, stopped = (): string | undefined => undefined } = {}) {
+async function run(steps: ScenarioStep[], answers: Record<string, (args: any, ending: Stopped) => ToolResult | Promise<ToolResult>> = {}, { logs = new LogBuffer(100), timeout_ms = undefined as number | undefined, stopped = (): string | undefined => undefined } = {}) {
   const calls: Array<{ action: string; args: any }> = [];
   const directory = await fs.mkdtemp(path.join(root, "run-"));
   const report = await runScenario({ name: "demo", steps, timeout_ms }, {
     directory, logs, stopped,
-    execute: async (action, args) => {
+    execute: async (action, args, ending) => {
       calls.push({ action, args });
-      if (answers[action]) return answers[action](args);
+      if (answers[action]) return answers[action](args, ending);
       if (action === "get_screenshot" && (args as any).save_path) await fs.writeFile((args as any).save_path, "png");
       return textResult("ok");
     },
@@ -108,6 +108,19 @@ test("a crash fails the scenario at the step that caused it", async () => {
   assert.match(report.steps[1].error!, /crashed.*Symbol Not Found/);
 });
 
+test("a step that outlasts the scenario's time fails, and long tools are told to end", async () => {
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const slow = await run([{ action: "check_always_on" }], { check_always_on: async () => { await pause(150); return textResult('{"supported":true,"passed":true}'); } }, { timeout_ms: 60 });
+  assert.deepEqual([slow.report.passed, slow.report.failedStep], [false, 1]);
+  assert.match(slow.report.steps[0].error!, /60 ms ran out/);
+
+  let told: string | undefined;
+  await run([{ action: "press_button_sequence", steps: [] }], {
+    press_button_sequence: async (_args, ending) => { for (let i = 0; i < 100 && !(told = ending()); i++) await pause(10); return textResult("ok"); },
+  }, { timeout_ms: 60 });
+  assert.match(told!, /60 ms ran out/);
+});
+
 test("a stopped scenario does nothing more and says who stopped it", async () => {
   let reason: string | undefined;
   const { report, actions } = await run([{ action: "tap_screen", x: 1, y: 1 }, { action: "tap_screen", x: 1, y: 1 }], { tap_screen: () => { reason = "stop_app was called."; return textResult("ok"); } }, { stopped: () => reason });
@@ -161,7 +174,7 @@ test("the deadline stops the run and shortens waits", async () => {
   const { calls } = await run([{ action: "wait_for", for: "screen_change", timeout_ms: 90_000 }], {}, { timeout_ms: 500 });
   assert.ok(calls[0].args.timeout_ms <= 500);
   const slow = await run([{ action: "tap_screen", x: 1, y: 1 }, { action: "tap_screen", x: 1, y: 1 }], { tap_screen: () => new Promise((resolve) => setTimeout(() => resolve(textResult("ok")), 150)) }, { timeout_ms: 100 });
-  assert.deepEqual([slow.report.failedStep, slow.report.steps[0].passed], [2, true]);
+  assert.deepEqual([slow.report.failedStep, slow.actions.filter((action) => action === "tap_screen").length], [1, 1], "the step in which the time ran out is the one that failed");
 });
 
 const tools = new Map<string, StepTool>([

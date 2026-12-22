@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -87,6 +88,64 @@ test("a dead, idle or damaged lock is replaced; takeOver always wins", async () 
   assert.equal(new SessionLock({ file }).acquire(true).ok, true);
   assert.equal((await onDisk()).pid, process.pid);
   assert.deepEqual((await fs.readdir(folder)).filter((name) => name !== "test.lock"), [], "no temporary files stay behind");
+});
+
+test("of several sessions finding the same dead lock, exactly one gets it", async () => {
+  const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await once(gone, "exit");
+  const rounds = 120, sessions = 5, races = await fs.mkdtemp(path.join(folder, "races-"));
+  const old = new Date().toISOString();
+  await Promise.all(Array.from({ length: rounds }, (_, i) => fs.writeFile(path.join(races, `${i}.lock`), JSON.stringify({ pid: gone.pid, project: "/gone", since: old, lastUsed: old }))));
+  const script = path.join(races, "session.mts");
+  await fs.writeFile(script, `
+    import { SessionLock } from ${JSON.stringify(new URL("../src/simulator/session-lock.ts", import.meta.url).href)};
+    process.stdout.write("ready\\n");
+    const start = Number(await new Promise((resolve) => process.stdin.once("data", (data) => resolve(String(data)))));
+    const won = [];
+    for (let i = 0; i < ${rounds}; i++) {
+      while (Date.now() < start + i * 8) {} // Everyone tries at the same instant.
+      if (new SessionLock({ file: ${JSON.stringify(races)} + "/" + i + ".lock" }).acquire().ok) won.push(i);
+    }
+    process.stdout.write(JSON.stringify(won) + "\\n");
+    process.stdin.once("data", () => process.exit()); // A session that ended would lose its lock.
+  `);
+  const children = Array.from({ length: sessions }, () => spawn(process.execPath, ["--import", "tsx", script], { stdio: ["pipe", "pipe", "inherit"] }));
+  try {
+    const line = async (child: ChildProcess) => String((await once(child.stdout!, "data"))[0]).trim();
+    await Promise.all(children.map(line));
+    const answers = Promise.all(children.map(line));
+    for (const child of children) child.stdin!.write(String(Date.now() + 100));
+    const wins = (await answers).flatMap((won) => JSON.parse(won) as number[]);
+    const shared = Array.from({ length: rounds }, (_, i) => wins.filter((round) => round === i).length).filter((winners) => winners !== 1);
+    assert.deepEqual(shared, [], "winners in the rounds without exactly one");
+    assert.deepEqual((await fs.readdir(races)).filter((name) => !/^\d+\.lock$|^session/.test(name)), [], "nothing else stays behind");
+  } finally {
+    for (const child of children) child.kill();
+  }
+});
+
+test("a lock that could not be replaced is not reported as held", async () => {
+  await heldBy(other.pid!, new Date(Date.now() - 400_000));
+  const { renameSync } = fsSync;
+  let refusals = 0;
+  const refuse = (times: number) => { fsSync.renameSync = (from, to) => { if (refusals++ < times) throw Object.assign(new Error("EPERM"), { code: "EPERM" }); renameSync(from, to); }; };
+  try {
+    refuse(Infinity);
+    assert.equal(new SessionLock({ file }).acquire().ok, false);
+    refusals = 0;
+    refuse(2); // Windows refuses while someone reads the file.
+    assert.equal(new SessionLock({ file }).acquire().ok, true);
+  } finally {
+    fsSync.renameSync = renameSync;
+  }
+  assert.equal((await onDisk()).pid, process.pid);
+});
+
+test("a session that died while changing the lock does not block the next one", async () => {
+  await fs.writeFile(`${file}.claim`, "");
+  await fs.utimes(`${file}.claim`, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  assert.equal(new SessionLock({ file }).acquire().ok, true);
+  assert.equal((await onDisk()).pid, process.pid);
 });
 
 test("activeHolder names only a session that still counts", async () => {

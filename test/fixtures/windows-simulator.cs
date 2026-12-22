@@ -70,8 +70,14 @@ public class SimulatorFixture : Form {
         form.Controls.Add(ok);
         return form;
     }
+    // Stays on top of the simulator without becoming the active window.
+    class Cover : Form {
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x8; return p; } } // WS_EX_TOPMOST
+    }
     protected override void OnShown(EventArgs e) {
         base.OnShown(e);
+        if (mode == "covered") { new Cover { Text = "Cover", StartPosition = FormStartPosition.Manual, Bounds = Bounds }.Show(); return; }
         if (mode == "warning") { Message("Warning", "Luminance exceeds 10%").ShowDialog(this); return; }
         if (mode != "editor" && mode != "hold-editor" && mode != "modal-editor") return;
         var editor = new Form { Text = "Modify Object Store", Width = 300, Height = 160 };

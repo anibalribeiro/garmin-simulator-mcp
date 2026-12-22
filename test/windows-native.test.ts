@@ -94,6 +94,18 @@ async function run() {
     await stop(modal);
     console.log("PASS blocks key, click and drag when the main window is not foreground");
 
+    const covered = await start(expected, "covered");
+    const { ok: inFront } = await bridge(["raise"]);
+    const { bounds: under } = await bridge(["window-info"]);
+    const x = String(Math.round(under.x + under.width / 2)), y = String(Math.round(under.y + under.height / 2));
+    for (const args of [["click", "--x", x, "--y", y], ["drag", "--x1", x, "--y1", y, "--x2", x, "--y2", y]]) {
+      const blocked = await bridge(args);
+      assert.equal(blocked.ok, false);
+      assert.match(blocked.error, inFront ? /covered by "Cover"; no input was sent/ : /not the foreground window; no input was sent/);
+    }
+    await stop(covered);
+    console.log(inFront ? "PASS blocks click and drag under a window that stays on top" : "SKIP a covered window: Windows did not bring the simulator to the front");
+
     const editor = await start(expected, "editor");
     const inspected = await bridge(["ui-tree", "4"]);
     const cancel = find(inspected.tree, "Cancel"); assert.ok(cancel);

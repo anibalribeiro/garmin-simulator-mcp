@@ -43,8 +43,8 @@ export interface DeviceDeps {
   build(deviceId: string, prgPath: string): Promise<{ success: boolean; output: string }>;
   run(deviceId: string, prgPath: string): Promise<{ launched: boolean; note?: string; error?: string }>;
   scenario(steps: ScenarioStep[], directory: string): Promise<ScenarioReport>;
-  /** The settled screen, as a PNG. */
-  capture(deviceId: string): Promise<Buffer>;
+  /** The screen once it settled, or as it was when waiting for that ended. */
+  capture(deviceId: string): Promise<{ png: Buffer; settled: boolean }>;
   memory(): Promise<MemoryUse>;
   crash(): string | undefined;
   stopped?: Stopped;
@@ -53,11 +53,13 @@ export interface DeviceDeps {
 const BUILDS_AT_ONCE = 2;
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-/** Baselines differ from watch to watch, so their paths can hold the watch's name. */
-const forDevice = (steps: ScenarioStep[], deviceId: string) => steps.map((step) => ({
+/** Pictures differ from watch to watch, so their paths can hold the watch's name. They start from the project. */
+const forDevice = (steps: ScenarioStep[], deviceId: string, projectDir: string) => steps.map((step) => ({
   ...step,
-  ...Object.fromEntries(["baseline_path", "save_path"].filter((key) => typeof step[key] === "string")
-    .map((key) => [key, (step[key] as string).replaceAll("{device}", deviceId)])),
+  ...Object.fromEntries(["baseline_path", "save_path"].filter((key) => typeof step[key] === "string").map((key) => {
+    const file = (step[key] as string).replaceAll("{device}", deviceId);
+    return [key, path.isAbsolute(file) ? file : path.resolve(projectDir, file)];
+  })),
 }));
 
 /** Builds a project for several watches, runs it on each, and puts their screens side by side. */
@@ -80,6 +82,7 @@ export async function testOnDevices(input: DevicesInput, deps: DeviceDeps): Prom
   try {
     for (const { deviceId, prgPath, build } of builds) {
       const result: DeviceResult = { deviceId, built: false, launched: false, passed: false };
+      const addNote = (...notes: Array<string | undefined>) => { result.note = [result.note, ...notes].filter(Boolean).join(" ") || undefined; };
       results.push(result);
       const { success, output } = await build;
       const reason = stopped();
@@ -100,18 +103,19 @@ export async function testOnDevices(input: DevicesInput, deps: DeviceDeps): Prom
           const folder = path.join(deps.directory, deviceId);
           await fs.mkdir(folder, { recursive: true });
           if (input.steps?.length) {
-            const report = await deps.scenario(forDevice(input.steps, deviceId), folder);
+            const report = await deps.scenario(forDevice(input.steps, deviceId, input.project_dir), folder);
             result.reportPath = report.reportPath;
             const failed = report.steps.find((step) => !step.passed);
             if (failed) result.error = `Step ${failed.index} (${failed.action}): ${failed.error}`;
-            const notes = report.steps.filter((step) => step.note).map((step) => `Step ${step.index} (${step.action}): ${step.note}`);
-            result.note = [note, ...notes].filter(Boolean).join(" ") || undefined;
+            addNote(...report.steps.filter((step) => step.note).map((step) => `Step ${step.index} (${step.action}): ${step.note}`));
           }
           const screenshotPath = path.join(folder, "screen.png");
-          await fs.writeFile(screenshotPath, await deps.capture(deviceId));
+          const { png, settled } = await deps.capture(deviceId);
+          await fs.writeFile(screenshotPath, png);
           result.screenshotPath = screenshotPath;
+          if (!settled) addNote("The screen was still changing.");
           await deps.memory().then((memory) => { result.memory = memory; },
-            (reason) => { result.note = [result.note, `Memory was not read: ${messageOf(reason)}`].filter(Boolean).join(" "); });
+            (reason) => addNote(`Memory was not read: ${messageOf(reason)}`));
         }
       } catch (error) {
         result.error ??= messageOf(error);
@@ -169,10 +173,10 @@ export async function handleTestOnDevices(
     const steps = checkSteps(args.steps ?? [], tools);
     if (!await simulatorRunning()) throw new Error("The simulator is not running. Call launch_simulator first.");
 
-    const execute = async (action: string, input: object) => {
+    const execute = async (action: string, input: object, ending: Stopped) => {
       const tool = tools.get(action);
       if (!tool) throw new Error(`${action} is not available.`);
-      return tool.handler(input, stopped);
+      return tool.handler(input, ending);
     };
     const jsonOf = (result: ToolResult) => {
       const text = (result.content[0] as { text: string }).text;
@@ -182,7 +186,7 @@ export async function handleTestOnDevices(
     const inProject = (file?: string) => file ? path.resolve(projectDir, file) : undefined;
     const sdk = locateGarminSdk();
     const directory = await createArtifactDir("devices", root);
-    const summary = await testOnDevices({ ...args, steps }, {
+    const summary = await testOnDevices({ ...args, project_dir: projectDir, steps }, {
       directory,
       check: (deviceId) => { parseDeviceProfile(deviceId); },
       build: async (deviceId, outputPrgPath) => {
@@ -199,7 +203,8 @@ export async function handleTestOnDevices(
       capture: async (deviceId) => {
         const watch = await openWatch(deviceId);
         if (watch.deviceId !== deviceId) throw new Error(`The simulator shows ${watch.deviceId}, not ${deviceId}.`);
-        return pngFromPixels((await waitForSettledScreen(() => watch.pixels())).frame, watch);
+        const { frame, settled } = await waitForSettledScreen(() => watch.pixels());
+        return { png: await pngFromPixels(frame, watch), settled };
       },
       memory: async () => jsonOf(await handleMemoryUsage()),
       crash: () => processManager.crash,

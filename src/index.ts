@@ -460,7 +460,7 @@ export function createServer(session: Session = defaultSession): McpServer {
       save_path: z
         .string()
         .optional()
-        .describe("Optional file path on disk to save the PNG image"),
+        .describe("Optional file path on disk to save the PNG image; best absolute, as a relative one starts from this server's folder"),
     },
     async (args) => handleGetScreenshot(args)
   );
@@ -482,7 +482,7 @@ export function createServer(session: Session = defaultSession): McpServer {
     "compare_screenshot",
     "Compare the settled watch screen with a saved picture. Fails if more than max_diff_percent of the pixels differ, and saves the difference beside the baseline as <name>.diff.png. Use ignore_regions for parts that change, such as the time.",
     {
-      baseline_path: z.string().describe("Path of the .png to compare with"),
+      baseline_path: z.string().describe("Path of the .png to compare with; best absolute, as a relative one starts from this server's folder"),
       max_diff_percent: z.number().min(0).max(100).optional().describe("How many percent of the pixels may differ (default: 0.5)"),
       ignore_regions: z.array(z.strictObject({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() })).max(50).optional()
         .describe("Areas to leave out, in display pixels"),
@@ -599,7 +599,7 @@ export function createServer(session: Session = defaultSession): McpServer {
     {
       project_dir: z.string().describe("Monkey C project directory"),
       device_ids: z.array(z.string()).min(1).max(20).describe("Garmin device IDs; the project's manifest must list them"),
-      steps: z.array(scenarioStep).max(100).optional().describe('Steps to run on every watch. "{device}" in baseline_path becomes the device ID'),
+      steps: z.array(scenarioStep).max(100).optional().describe('Steps to run on every watch. "{device}" in baseline_path and save_path becomes the device ID; relative paths start from project_dir'),
       jungle_file: z.string().optional().describe("Jungle build file, absolute or relative to project_dir (default: monkey.jungle)"),
       developer_key_path: z.string().optional().describe("Developer key (.der), absolute or relative to project_dir. Default: as in build_app"),
     },

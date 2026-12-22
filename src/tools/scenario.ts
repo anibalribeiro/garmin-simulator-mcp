@@ -87,23 +87,25 @@ const APP_ERROR = /Encountered an app crash|Unhandled Exception|^Error: /i;
 export async function runScenario(
   { name, steps, timeout_ms: timeout = 60_000 }: Scenario,
   { directory, logs, execute, stopped = () => undefined }: {
-    directory: string; logs: LogBuffer; stopped?: Stopped; execute(action: string, args: object): Promise<ToolResult>;
+    directory: string; logs: LogBuffer; stopped?: Stopped; execute(action: string, args: object, ending: Stopped): Promise<ToolResult>;
   }
 ): Promise<ScenarioReport> {
   const started = performance.now();
   const remaining = () => timeout - (performance.now() - started);
   const ranOut = `The scenario's ${timeout} ms ran out.`;
+  /** Tells tools that take long when to end. */
+  const ending = () => stopped() ?? (remaining() <= 0 ? ranOut : undefined);
   const firstLine = logs.cursor;
   let actedAt = firstLine;
   let pictureBefore: string | undefined;
   const call = async (action: string, args: object) => {
-    const result = await execute(action, args);
+    const result = await execute(action, args, ending);
     if (result.isError) throw new Error(textOf(result));
     return result;
   };
 
   const checkStopped = () => { const reason = stopped(); if (reason) throw new Error(`Stopped: ${reason}`); };
-  const picture = async () => (await execute("get_screenshot", {}).catch(() => undefined))?.content.find((item) => item.type === "image")?.data;
+  const picture = async () => (await execute("get_screenshot", {}, ending).catch(() => undefined))?.content.find((item) => item.type === "image")?.data;
 
   /** Does one step. Throws if it fails. `following` are the steps after it. */
   const perform = async ({ action, ...args }: ScenarioStep, file: (suffix: string) => string, following: ScenarioStep[]): Promise<Pick<StepReport, "screenshot" | "note">> => {
@@ -193,6 +195,7 @@ export async function runScenario(
       const evidence = await perform(step, file, steps.slice(index));
       const errors = logs.read({ after: firstLine }).entries.map((entry) => entry.text).filter((text) => APP_ERROR.test(text));
       if (errors.some((text) => CRASH.test(text))) throw new Error(`The app crashed: ${errors.join(" ")}`);
+      if (remaining() <= 0) throw new Error(ranOut);
       reports.push({ ...report, passed: true, durationMs: durationMs(), ...evidence });
     } catch (error) {
       const took = durationMs(), screenshot = file("failed");
@@ -221,10 +224,10 @@ export async function handleRunScenario(
     const steps = checkSteps(args.steps, tools);
     const report = await runScenario({ ...args, steps }, {
       directory: await createArtifactDir("scenarios", root), logs, stopped,
-      execute: async (action, input) => {
+      execute: async (action, input, ending) => {
         const tool = tools.get(action);
         if (!tool) throw new Error(`${action} is not available.`);
-        return tool.handler(input, stopped);
+        return tool.handler(input, ending);
       },
     });
     const result = textResult(JSON.stringify(report), !report.passed);

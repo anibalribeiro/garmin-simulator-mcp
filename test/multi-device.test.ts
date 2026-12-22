@@ -35,7 +35,7 @@ async function fakes(overrides: Partial<DeviceDeps> = {}) {
     build: async (deviceId) => { diary.push(`build ${deviceId}`); return { success: true, output: "" }; },
     run: async (deviceId) => { diary.push(`run ${deviceId}`); setActiveDeviceId(deviceId); return { launched: true }; },
     scenario: async (steps, folder) => { diary.push(`steps ${steps.length}`); return { name: "", passed: true, durationMs: 1, steps: [], reportPath: path.join(folder, "report.json") }; },
-    capture: async () => sharp({ create: { width: 454, height: 454, channels: 3, background: "#0000ff" } }).png().toBuffer(),
+    capture: async () => ({ settled: true, png: await sharp({ create: { width: 454, height: 454, channels: 3, background: "#0000ff" } }).png().toBuffer() }),
     memory: async () => MEMORY,
     crash: () => undefined,
     ...overrides,
@@ -131,6 +131,22 @@ test("what a passing step has to add shows in the result, not only in the report
     steps: [{ index: 1, action: "check_always_on", passed: true, durationMs: 1, note: "No always-on here." }] }) });
   const { results } = await testOnDevices({ ...input("a"), steps: [{ action: "check_always_on" }] }, deps);
   assert.deepEqual([results[0].passed, results[0].note], [true, "Step 1 (check_always_on): No always-on here."]);
+});
+
+test("a face that never stands still is shown with a note", async () => {
+  const { deps } = await fakes();
+  const { capture } = deps;
+  deps.capture = async (deviceId) => ({ ...await capture(deviceId), settled: deviceId !== "a" });
+  const { results } = await testOnDevices(input("a", "b"), deps);
+  assert.deepEqual(results.map(({ passed, note }) => [passed, note]), [[true, "The screen was still changing."], [true, undefined]]);
+});
+
+test("picture paths in steps start from the project", async () => {
+  const seen: unknown[] = [];
+  const { deps } = await fakes({ scenario: async (steps) => { seen.push(...steps); return { name: "", passed: true, durationMs: 1, steps: [], reportPath: "r" }; } });
+  const elsewhere = path.resolve("/elsewhere/{device}.png");
+  await testOnDevices({ ...input("a"), steps: [{ action: "compare_screenshot", baseline_path: "baselines/{device}.png" }, { action: "get_screenshot", save_path: elsewhere }] }, deps);
+  assert.deepEqual(seen, [{ action: "compare_screenshot", baseline_path: path.resolve("/p", "baselines/a.png") }, { action: "get_screenshot", save_path: path.resolve("/elsewhere/a.png") }]);
 });
 
 test("a stopped run tests no further watch and says so for each", async () => {

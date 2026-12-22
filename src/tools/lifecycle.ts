@@ -10,7 +10,7 @@ import {
   captureAndFormatScreenshot,
   getActiveDeviceId,
   resolveActiveDeviceProfile,
-  setManualActiveDeviceId,
+  setActiveDeviceId,
   type McpToolContent,
 } from "./shared.js";
 import type { DeviceProfile } from "../types.js";
@@ -225,7 +225,7 @@ export async function handleSetActiveDevice(args: {
 }> {
   try {
     const profile = parseDeviceProfile(args.device_id);
-    setManualActiveDeviceId(profile.deviceId);
+    setActiveDeviceId(profile.deviceId);
 
     return {
       content: [
@@ -291,13 +291,13 @@ export async function handleBuildApp(args: {
       projectDir: resolvedProjectDir,
       deviceId,
       jungleFile: args.jungle_file
-        ? path.resolve(args.jungle_file)
+        ? path.resolve(resolvedProjectDir, args.jungle_file)
         : undefined,
       developerKeyPath: args.developer_key_path
-        ? path.resolve(args.developer_key_path)
+        ? path.resolve(resolvedProjectDir, args.developer_key_path)
         : undefined,
       outputPrgPath: args.output_prg_path
-        ? path.resolve(args.output_prg_path)
+        ? path.resolve(resolvedProjectDir, args.output_prg_path)
         : undefined,
       extraArgs: args.extra_args,
     });
@@ -349,8 +349,9 @@ export async function handleRunApp(args: {
 }> {
   try {
     const sdkPaths = locateGarminSdk();
-    const deviceId = getActiveDeviceId(args.device_id);
+    const { deviceId } = resolveActiveDeviceProfile(args.device_id);
     const resolvedPrgPath = path.resolve(args.prg_path);
+    setActiveDeviceId(deviceId);
 
     const result = await processManager.runAppInSimulator(sdkPaths, {
       prgPath: resolvedPrgPath,
@@ -453,8 +454,9 @@ export async function handleRunUnitTests(args: {
 }> {
   try {
     const sdkPaths = locateGarminSdk();
-    const deviceId = getActiveDeviceId(args.device_id);
+    const { deviceId } = resolveActiveDeviceProfile(args.device_id);
     const resolvedPrgPath = path.resolve(args.prg_path);
+    setActiveDeviceId(deviceId);
 
     const result = await processManager.runUnitTests(sdkPaths, {
       prgPath: resolvedPrgPath,

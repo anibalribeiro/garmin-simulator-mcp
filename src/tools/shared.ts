@@ -6,38 +6,31 @@ import type {
   ScreenshotViewMode,
 } from "../types.js";
 import { readSimulatorIni } from "../config/sdk-locator.js";
-import { parseDeviceProfile } from "../metadata/device-parser.js";
+import { listInstalledDevices, parseDeviceProfile } from "../metadata/device-parser.js";
 import {
   computeCanvasOrigin,
   getWindowInfo,
   captureRawWindowPng,
 } from "../simulator/bridge.js";
 import { processSimulatorScreenshot } from "../simulator/image-processor.js";
-import { processManager } from "../simulator/process-manager.js";
 
-let manualActiveDeviceId: string | undefined;
+let activeDeviceId: string | undefined;
 
-/**
- * Sets the active device ID override manually.
- */
-export function setManualActiveDeviceId(id: string): void {
-  manualActiveDeviceId = id;
+/** Makes a device active. The one selected or run last wins. */
+export function setActiveDeviceId(id: string): void {
+  activeDeviceId = id;
 }
 
 /**
- * Returns the currently active device ID according to precedence:
- * explicit argument -> manual override -> processManager pushed device -> simulator.ini -> fallback "fenix847mm".
+ * The device to use: the explicit argument, else the one selected or run last,
+ * else the simulator's last used device, else "fenix847mm".
  */
 export function getActiveDeviceId(explicitDeviceId?: string): string {
   if (explicitDeviceId) {
     return explicitDeviceId;
   }
-  if (manualActiveDeviceId) {
-    return manualActiveDeviceId;
-  }
-  const procDev = processManager.getCurrentDeviceId();
-  if (procDev) {
-    return procDev;
+  if (activeDeviceId) {
+    return activeDeviceId;
   }
   try {
     const iniState = readSimulatorIni();
@@ -48,6 +41,32 @@ export function getActiveDeviceId(explicitDeviceId?: string): string {
     // SDK root or simulator.ini may not be initialized yet
   }
   return "fenix847mm";
+}
+
+/** The installed device named in the simulator's window title, e.g. "CIQ Simulator - Venu® 3 (6.0.3)". */
+export function deviceFromWindowTitle(title: string | undefined, devicesDir?: string): string | undefined {
+  const name = title?.match(/^CIQ Simulator - (.+) \([^()]*\)\s*$/)?.[1];
+  return name === undefined ? undefined
+    : listInstalledDevices({ devicesDir }).find((device) => device.displayName === name)?.deviceId;
+}
+
+/** Checks a point the caller gave and turns it into display pixels. Never clicks outside the watch. */
+export function toWatchPoint(profile: DeviceProfile, x: number, y: number, normalized = false): Point {
+  const { width, height } = profile.display.location;
+  const ratio = (value: number) => value >= 0 && value <= 1;
+  if (normalized) {
+    if (!ratio(x) || !ratio(y)) throw new Error(`Normalized coordinates must be between 0 and 1, not (${x}, ${y}).`);
+    x *= width;
+    y *= height;
+  } else {
+    if (ratio(x) && ratio(y) && !(Number.isInteger(x) && Number.isInteger(y))) {
+      throw new Error(`(${x}, ${y}) looks like a ratio. Pass normalized: true, or use display pixels.`);
+    }
+    if (!(x >= 0 && y >= 0 && x < width && y < height)) {
+      throw new Error(`(${x}, ${y}) is outside the ${width}x${height} display of ${profile.deviceId}.`);
+    }
+  }
+  return { x: Math.min(width - 1, Math.round(x)), y: Math.min(height - 1, Math.round(y)) };
 }
 
 /**

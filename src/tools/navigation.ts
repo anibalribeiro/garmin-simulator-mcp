@@ -13,6 +13,7 @@ import {
   bezelPointToScreenPoint,
   captureAndFormatScreenshot,
   resolveActiveDeviceProfile,
+  toWatchPoint,
   watchPointToScreenPoint,
   type McpToolContent,
 } from "./shared.js";
@@ -303,12 +304,7 @@ export async function handleTapScreen(args: {
   try {
     const profile = resolveActiveDeviceProfile(args.device_id);
 
-    const watchX = args.normalized
-      ? Math.round(args.x * profile.display.location.width)
-      : Math.round(args.x);
-    const watchY = args.normalized
-      ? Math.round(args.y * profile.display.location.height)
-      : Math.round(args.y);
+    const watchPt = toWatchPoint(profile, args.x, args.y, args.normalized);
 
     await raiseSimulatorWindow();
     const windowInfo = await getWindowInfo();
@@ -318,7 +314,7 @@ export async function handleTapScreen(args: {
       );
     }
     const screenPt = watchPointToScreenPoint(
-      { x: watchX, y: watchY },
+      watchPt,
       windowInfo.bounds,
       profile, windowInfo.scale ? windowInfo.contentOffset : undefined, windowInfo.scale
     );
@@ -326,7 +322,7 @@ export async function handleTapScreen(args: {
     await clickScreenPoint(screenPt.x, screenPt.y, 80);
 
     const statusText =
-      `Tapped screen on "${profile.deviceId}" at display point (${watchX}, ${watchY})` +
+      `Tapped screen on "${profile.deviceId}" at display point (${watchPt.x}, ${watchPt.y})` +
       ` [screen point (${screenPt.x}, ${screenPt.y})]` +
       (!profile.display.isTouch ? " (Note: device display is not marked touch-enabled)" : "") +
       ".";
@@ -462,12 +458,7 @@ export async function handleHoldScreen(args: {
   try {
     const profile = resolveActiveDeviceProfile(args.device_id);
 
-    const watchX = args.normalized
-      ? Math.round(args.x * profile.display.location.width)
-      : Math.round(args.x);
-    const watchY = args.normalized
-      ? Math.round(args.y * profile.display.location.height)
-      : Math.round(args.y);
+    const watchPt = toWatchPoint(profile, args.x, args.y, args.normalized);
 
     await raiseSimulatorWindow();
     const windowInfo = await getWindowInfo();
@@ -477,7 +468,7 @@ export async function handleHoldScreen(args: {
       );
     }
     const screenPt = watchPointToScreenPoint(
-      { x: watchX, y: watchY },
+      watchPt,
       windowInfo.bounds,
       profile, windowInfo.scale ? windowInfo.contentOffset : undefined, windowInfo.scale
     );
@@ -486,7 +477,7 @@ export async function handleHoldScreen(args: {
     await clickScreenPoint(screenPt.x, screenPt.y, duration);
 
     const statusText =
-      `Held screen touch on "${profile.deviceId}" at display (${watchX}, ${watchY}) ` +
+      `Held screen touch on "${profile.deviceId}" at display (${watchPt.x}, ${watchPt.y}) ` +
       `for ${duration}ms.`;
 
     const content: McpToolContent[] = [

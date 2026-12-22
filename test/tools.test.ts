@@ -4,7 +4,7 @@ import {
   bezelPointToScreenPoint,
   getActiveDeviceId,
   resolveActiveDeviceProfile,
-  setManualActiveDeviceId,
+  setActiveDeviceId,
   watchPointToScreenPoint,
 } from "../src/tools/shared.js";
 import {
@@ -32,7 +32,7 @@ async function runToolsTests() {
   const initialDevice = getActiveDeviceId();
   assert.strictEqual(initialDevice, "testround", "Should fall back to the simulator's last used device");
 
-  setManualActiveDeviceId("testsquare");
+  setActiveDeviceId("testsquare");
   assert.strictEqual(getActiveDeviceId(), "testsquare");
 
   const squareProfile = resolveActiveDeviceProfile();
@@ -41,7 +41,7 @@ async function runToolsTests() {
   assert.strictEqual(squareProfile.display.location.height, 240);
 
   // Reset to testround
-  setManualActiveDeviceId("testround");
+  setActiveDeviceId("testround");
   const roundProfile = resolveActiveDeviceProfile();
   assert.strictEqual(roundProfile.deviceId, "testround");
   console.log("✓ Test 2 passed: Device resolution and profile parsing verified.");

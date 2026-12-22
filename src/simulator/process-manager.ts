@@ -293,6 +293,12 @@ export class SimulatorProcessManager {
       }
     }
 
+    const shared = process.env.GARMIN_DEVELOPER_KEY;
+    if (shared) {
+      if (!fs.existsSync(shared)) throw new Error(`GARMIN_DEVELOPER_KEY names "${shared}", which does not exist.`);
+      return path.resolve(shared);
+    }
+
     // Check sdkmanager-config.ini
     const configDirs = [
       connectIqRoot,

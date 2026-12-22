@@ -23,6 +23,7 @@ export const actOnUI = (route: number[], action: string, value?: string) =>
 const storageRoot = () => path.join(process.platform === "darwin"
   ? execFileSync("getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).trim() : os.tmpdir(),
   "com.garmin.connectiq/GARMIN/APPS");
+const exists = (filename: string) => fs.access(filename).then(() => true, () => false);
 const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 const RESERVED = new Set(["DATA", "SETTINGS", "MEDIA", "OBJSTORE", "LOGS", "TEMP", "MAIL", "AUXFILE", "NEWFILES", "DEBUG"]);
 export function validateAppNames(names: string[]): string[] {
@@ -60,7 +61,7 @@ async function selectedFiles(root: string, names: string[]): Promise<string[]> {
       }
     }
   };
-  await visit(root);
+  if (await exists(root)) await visit(root);
   return files.sort();
 }
 export async function snapshotAppFiles(directory: string, appNames: string[], root = storageRoot()) {
@@ -68,8 +69,9 @@ export async function snapshotAppFiles(directory: string, appNames: string[], ro
   const target = path.resolve(directory);
   const storageRootPath = path.resolve(root);
   if (target === storageRootPath || target.startsWith(storageRootPath + path.sep)) throw new Error("Snapshot must be outside simulator storage.");
-  await fs.mkdir(target, { recursive: false }); // Never overwrite a previous snapshot.
+  if (!(await exists(root))) throw new Error("The simulator has no app storage yet. Run an app once, then take the snapshot.");
   const files = await selectedFiles(root, names);
+  await fs.mkdir(target, { recursive: false }); // Never overwrite a previous snapshot.
   const manifest: Record<string, { sha256: string; bytes: number }> = {};
   for (const relative of files) {
     const data = await fs.readFile(path.join(root, relative));

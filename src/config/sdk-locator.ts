@@ -47,7 +47,7 @@ export function locateGarminSdk(): GarminSdkPaths {
             return false;
           }
         })
-        .sort((a, b) => b.localeCompare(a)); // Descending sort
+        .sort((a, b) => b.localeCompare(a, "en", { numeric: true })); // Newest first: 9.10 after 9.9
 
       if (candidates.length > 0) {
         sdkPath = path.resolve(path.join(sdksDir, candidates[0]));

@@ -34,6 +34,7 @@ import {
   handleSetGlanceMode,
   handleTriggerMenuAction,
 } from "./tools/environment.js";
+import { holdMs, timeoutMs, waitMs } from "./tools/define.js";
 import { VERSION } from "./version.js";
 
 /**
@@ -60,8 +61,7 @@ export function createServer(): McpServer {
     "launch_simulator",
     "Launch the Garmin Connect IQ simulator application (ConnectIQ.app) from the SDK and wait for its TCP port 1234 to be open.",
     {
-      wait_ms: z
-        .number()
+      wait_ms: waitMs
         .optional()
         .describe(
           "Maximum milliseconds to wait for the simulator TCP port 1234 to open (default: 15000)"
@@ -120,18 +120,18 @@ export function createServer(): McpServer {
         .string()
         .optional()
         .describe(
-          "Path to jungle build file (defaults to project_dir/monkey.jungle)"
+          "Jungle build file, absolute or relative to project_dir (default: monkey.jungle)"
         ),
       developer_key_path: z
         .string()
         .optional()
         .describe(
-          "Path to developer key (.der). Defaults to developer_key.der in project or SDK."
+          "Developer key (.der), absolute or relative to project_dir. Default: developer_key.der in the project, then GARMIN_DEVELOPER_KEY, then the SDK Manager's key."
         ),
       output_prg_path: z
         .string()
         .optional()
-        .describe("Destination file path for output .prg binary"),
+        .describe("Output .prg file, absolute or relative to project_dir (default: bin/app.prg)"),
       extra_args: z
         .array(z.string())
         .optional()
@@ -151,8 +151,7 @@ export function createServer(): McpServer {
         .string()
         .optional()
         .describe("Garmin device ID to run on (defaults to active device)"),
-      wait_ms: z
-        .number()
+      wait_ms: waitMs
         .optional()
         .describe(
           "Milliseconds to wait for app launch and initial log output (default: 2500)"
@@ -189,8 +188,7 @@ export function createServer(): McpServer {
         .string()
         .optional()
         .describe("Optional specific test name or suite prefix to execute"),
-      timeout_ms: z
-        .number()
+      timeout_ms: timeoutMs
         .optional()
         .describe("Maximum execution timeout in milliseconds (default: 30000)"),
     },
@@ -214,8 +212,7 @@ export function createServer(): McpServer {
         .boolean()
         .optional()
         .describe("Perform a long press (hold) instead of short click"),
-      hold_ms: z
-        .number()
+      hold_ms: holdMs
         .optional()
         .describe(
           "Custom hold duration in milliseconds (defaults to 1200ms for hold, 80ms for short click)"
@@ -238,8 +235,7 @@ export function createServer(): McpServer {
         .describe(
           "Whether to capture and return a screenshot after the button press (default: true)"
         ),
-      wait_ms: z
-        .number()
+      wait_ms: waitMs
         .optional()
         .describe(
           "Milliseconds to wait after button press before capturing screenshot (default: 350)"
@@ -257,9 +253,8 @@ export function createServer(): McpServer {
           z.object({
             button: z.string().describe("Button name"),
             hold: z.boolean().optional().describe("Long press"),
-            hold_ms: z.number().optional().describe("Custom hold ms"),
-            wait_ms: z
-              .number()
+            hold_ms: holdMs.optional().describe("Custom hold ms"),
+            wait_ms: waitMs
               .optional()
               .describe("Delay after step (default: 300ms)"),
           })
@@ -295,8 +290,7 @@ export function createServer(): McpServer {
         .describe(
           "Platform virtual key code (Windows and macOS use different codes)"
         ),
-      hold_ms: z
-        .number()
+      hold_ms: holdMs
         .optional()
         .describe("Key hold duration in milliseconds (default: 80)"),
       capture_after: z
@@ -305,8 +299,7 @@ export function createServer(): McpServer {
         .describe(
           "Whether to capture and return a screenshot after key press (default: false)"
         ),
-      wait_ms: z
-        .number()
+      wait_ms: waitMs
         .optional()
         .describe(
           "Milliseconds to wait after key press before capturing screenshot (default: 350)"
@@ -349,8 +342,7 @@ export function createServer(): McpServer {
         .describe(
           "Whether to capture a screenshot after tapping (default: true)"
         ),
-      wait_ms: z
-        .number()
+      wait_ms: waitMs
         .optional()
         .describe(
           "Milliseconds to wait after tap before capturing screenshot (default: 350)"
@@ -378,8 +370,7 @@ export function createServer(): McpServer {
         .describe(
           "Whether to capture a screenshot after swiping (default: true)"
         ),
-      wait_ms: z
-        .number()
+      wait_ms: waitMs
         .optional()
         .describe(
           "Milliseconds to wait after swipe before capturing screenshot (default: 350)"
@@ -398,8 +389,7 @@ export function createServer(): McpServer {
       y: z
         .number()
         .describe("Y coordinate: display pixels or normalized ratio"),
-      duration_ms: z
-        .number()
+      duration_ms: holdMs
         .optional()
         .describe("Touch hold duration in milliseconds (default: 1000)"),
       normalized: z
@@ -418,8 +408,7 @@ export function createServer(): McpServer {
         .describe(
           "Whether to capture a screenshot after holding (default: true)"
         ),
-      wait_ms: z
-        .number()
+      wait_ms: waitMs
         .optional()
         .describe(
           "Milliseconds to wait after touch before capturing screenshot (default: 350)"
@@ -500,8 +489,7 @@ export function createServer(): McpServer {
         .describe(
           "Whether to capture a screenshot after menu trigger (default: true)"
         ),
-      wait_ms: z
-        .number()
+      wait_ms: waitMs
         .optional()
         .describe(
           "Milliseconds to wait after menu click before capturing screenshot (default: 400)"
@@ -526,8 +514,7 @@ export function createServer(): McpServer {
         .describe(
           "Whether to capture a screenshot after toggling (default: true)"
         ),
-      wait_ms: z
-        .number()
+      wait_ms: waitMs
         .optional()
         .describe(
           "Milliseconds to wait before capturing screenshot (default: 400)"

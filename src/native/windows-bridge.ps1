@@ -265,6 +265,7 @@ function tree($el,$route,$depth,$max) {
     $node.AXValue=[string]($pattern.Current.GetSelection() | Select-Object -First 1 | ForEach-Object { $_.Current.Name })
   }
   elseif ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) { $node.AXValue=$pattern.Current.Value }
+  elseif ($el.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern,[ref]$pattern)) { $node.AXValue=$pattern.Current.Value }
   elseif ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)) { $node.AXValue=[int]($pattern.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) }
   if ($depth -lt $max -and $script:count -lt 5000) { $nodes=@(); for ($i=0; $i -lt $kids.Count -and $script:count -lt 5000; $i++) { $nodes += (tree $kids[$i] ($route + $i) ($depth+1) $max) }; $node.children=$nodes } elseif ($kids.Count) { $node.truncated=$true }; return $node
 }
@@ -296,7 +297,11 @@ function run {
   for ($i=0; $i -lt $windows.Count; $i++) { $nodes += (tree $windows[$i] @($i) 1 $max) }
   output @{ok=$true; pid=$p.Id; tree=@{path=@(); AXRole='Application'; childCount=$windows.Count; children=$nodes}}
  }
- 'ui-action' { $process=win; $el=elementAt $process $a[1]; switch ($a[2]) { 'focus' { $el.SetFocus() } 'select' { $el.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } 'set' { $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue([string]$a[3]) } { $_ -in 'AXPress','AXConfirm' } { invokeElement $el } { $_ -in 'AXIncrement','AXDecrement' } { $p=$el.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern); $delta=$p.Current.SmallChange; if ($_ -eq 'AXDecrement') { $delta=-$delta }; $p.SetValue([Math]::Max($p.Current.Minimum,[Math]::Min($p.Current.Maximum,$p.Current.Value+$delta))) } 
+ 'ui-action' { $process=win; $el=elementAt $process $a[1]; switch ($a[2]) { 'focus' { $el.SetFocus() } 'select' { $el.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } 'set' {
+   $pattern=$null
+   if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) { $pattern.SetValue([string]$a[3]) }
+   else { $el.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).SetValue([double]::Parse($a[3],[Globalization.CultureInfo]::InvariantCulture)) }
+  } { $_ -in 'AXPress','AXConfirm' } { invokeElement $el } { $_ -in 'AXIncrement','AXDecrement' } { $p=$el.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern); $delta=$p.Current.SmallChange; if ($_ -eq 'AXDecrement') { $delta=-$delta }; $p.SetValue([Math]::Max($p.Current.Minimum,[Math]::Min($p.Current.Maximum,$p.Current.Value+$delta))) } 
   'choose' {
    $handle=[IntPtr]$el.Current.NativeWindowHandle; $combo=$el.Current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox
    $items=if ($combo) { @() } else { @((children $el) | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ListItem }) }

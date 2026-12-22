@@ -7,7 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { helperCommand } from "../src/simulator/bridge.js";
-import { editDialog } from "../src/simulator/dialog-fields.js";
+import { editDialog, openDialog } from "../src/simulator/dialog-fields.js";
 import { closeDialog, listDialogs } from "../src/simulator/dialogs.js";
 import { listMenu, pressMenu } from "../src/simulator/menu.js";
 import { NativeHelper } from "../src/simulator/native-helper.js";
@@ -130,7 +130,10 @@ async function run() {
     console.log("PASS lists menus with their state and reads presses back");
 
     const wanted = { "Battery Percentage": 42.5, "Battery Charging": true, "Event Type": "Sleep Event", Date: "2026-03-04T05:06:07" };
-    const edited = await editDialog(["Settings", "Set Battery Status"], wanted, undefined, bridge);
+    const shown = await openDialog(["Settings", "Set Battery Status"], bridge);
+    await closeDialog(shown, bridge);
+    const edited = await editDialog(["Settings", "Set Battery Status"], wanted, undefined, bridge)
+      .catch((error: Error) => { throw new Error(`${error.message}\n${JSON.stringify(shown.node)}`); });
     assert.deepEqual(edited.before, { "Battery Percentage": 50, "Battery Charging": false, "Event Type": "Temporal Event", Date: new Date("2020-01-31T10:00:00").toISOString().replace(".000", "") });
     assert.deepEqual(edited.after, { ...wanted, Date: new Date(wanted.Date).toISOString().replace(".000", "") });
     const [received] = await listDialogs(bridge);

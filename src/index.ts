@@ -34,7 +34,7 @@ import {
   handleSetGlanceMode,
   handleTriggerMenuAction,
 } from "./tools/environment.js";
-import { handleEditDialog, handleTriggerBackgroundEvent } from "./tools/settings.js";
+import { changesSchema, handleEditDialog, handleGetSettings, handleSetSettings, handleTriggerBackgroundEvent } from "./tools/settings.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { defaultSession, defineTool, holdMs, timeoutMs, waitMs, type Session, type ToolMode, type ToolResult } from "./tools/define.js";
 import { VERSION } from "./version.js";
@@ -511,13 +511,27 @@ export function createServer(session: Session = defaultSession): McpServer {
   );
 
   tool("simulator",
+    "get_simulator_settings",
+    "Read the simulator's settings: units, clock, language, phone connection, display mode, glance and sleep mode, do not disturb, touch, battery and notifications. Lists those the current watch does not have.",
+    {},
+    async () => handleGetSettings()
+  );
+
+  tool("simulator",
+    "set_simulator_settings",
+    "Change simulator settings and check each one. Returns the values before and after, so they can be put back. Any warning the simulator shows is included and stays open.",
+    { changes: changesSchema.describe('What to change, e.g. {"battery_percent": 15, "clock": "24h", "display_mode": "always_on"}') },
+    async (args) => handleSetSettings(args)
+  );
+
+  tool("simulator",
     "edit_simulator_dialog",
     "Open a simulator dialog from the menu, set its fields by label, check the values and press OK. Fields can be text, numbers, tick boxes, pop-ups and dates. A wrong label or choice lists the ones available. dialogOpen: true means the dialog is still open. Examples: Settings > Set Weather, Set User Profile, Set Position; Simulation > Activity Monitoring > Set Activity Monitor Info.",
     {
       menu_path: z.array(z.string()).min(1).describe('Menu path that opens the dialog, e.g. ["Settings", "Set Weather"]'),
       fields: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
         .describe('Values by label, e.g. {"Condition": "Rain", "Temperature (C)": 21}. Dates as 2026-03-04T05:06:00. Several fields behind one label: values separated by commas'),
-      button: z.string().optional().describe("Button to press afterwards (default: OK, or Apply if there is no OK)"),
+      button: z.string().optional().describe("Button to press afterwards (default: OK, else Apply or Save)"),
     },
     async (args) => handleEditDialog(args)
   );

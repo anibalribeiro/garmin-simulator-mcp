@@ -20,6 +20,8 @@ const KINDS: Record<string, ControlKind> = {
 export function controlKind(node: UiNode): ControlKind {
   // Windows has no role for date pickers, only a class.
   if (/SysDateTimePick32/i.test(node.className ?? "")) return "date";
+  // Windows calls both a whole number box and just its pair of arrows a spinner.
+  if (node.AXRole === "ControlType.Spinner" && node.AXValue !== undefined && !/updown/i.test(node.className ?? "")) return "text";
   return KINDS[(node.AXRole ?? "").replace("ControlType.", "")] ?? "other";
 }
 
@@ -82,7 +84,8 @@ function fieldsOf(window: UiNode): Field[] {
   };
 
   const named = labels.map((label) => ({ part: label, label: labelText(label.node), found: beside.get(label)!.length ? beside.get(label)! : below(label) }));
-  const own = controls.filter(({ kind, node }) => kind === "checkbox" && node.AXTitle).map((part) => ({ part, label: labelText({ path: [], AXTitle: part.node.AXTitle }), found: [part] }));
+  const claimed = new Set(named.flatMap(({ found }) => found));
+  const own = controls.filter((part) => part.kind === "checkbox" && part.node.AXTitle && !claimed.has(part)).map((part) => ({ part, label: labelText({ path: [], AXTitle: part.node.AXTitle }), found: [part] }));
   return [...named, ...own].filter(({ found }) => found.length)
     .sort((a, b) => a.part.top - b.part.top || a.part.left - b.part.left)
     .map(({ label, found }) => ({ label, controls: found.sort((a, b) => a.left - b.left).map(({ node }) => node) }));
@@ -194,10 +197,10 @@ export async function readDialog(menuPath: string[], run: Native = runBridgeComm
 
 function findButton(window: UiNode, title?: string): UiNode {
   const buttons = partsOf(window).filter(({ kind, node }) => kind === "button" && node.AXTitle).map(({ node }) => node);
-  const found = (title === undefined ? ["OK", "Apply"] : [title])
+  const found = (title === undefined ? ["OK", "Apply", "Save"] : [title])
     .map((name) => buttons.find((node) => normalTitle(node.AXTitle!) === normalTitle(name))).find(Boolean);
   if (found) return found;
-  throw new Error(`"${window.AXTitle}" has no ${title === undefined ? "OK or Apply" : `"${title}"`} button. Buttons: ${buttons.map((node) => node.AXTitle).join(", ") || "none"}.`);
+  throw new Error(`"${window.AXTitle}" has no ${title === undefined ? "OK, Apply or Save" : `"${title}"`} button. Buttons: ${buttons.map((node) => node.AXTitle).join(", ") || "none"}.`);
 }
 
 export interface EditResult {
@@ -209,7 +212,7 @@ export interface EditResult {
 
 /**
  * Opens a dialog, sets fields by label, checks that each shows its new value and presses a
- * button: OK, else Apply. On any problem it closes the dialog without applying it.
+ * button: OK, else Apply or Save. On any problem it closes the dialog without applying it.
  */
 export async function editDialog(
   menuPath: string[],
@@ -239,7 +242,7 @@ export async function editDialog(
     const after = readDialogFields(node);
 
     await native(run, ["ui-action", findButton(node, pressed).path.join("."), "AXPress"]);
-    const applies = normalTitle(pressed) === "apply";
+    const applies = /^(apply|save)$/.test(normalTitle(pressed));
     const closes = /^(ok|cancel)$/.test(normalTitle(pressed));
     let open = await current();
     for (let waited = 0; open && closes && waited < 2000; waited += 100) {

@@ -1,0 +1,97 @@
+import type { UiNode } from "../../src/simulator/dialogs.js";
+import type { MenuItem } from "../../src/simulator/menu.js";
+
+type Entry = { path: string[]; enabled?: boolean; checked?: boolean; kind?: "command" | "toggle" | "radio"; onPress?: () => void };
+
+/** Answers native commands from memory: menus with check marks, and dialogs made of UI nodes. */
+export class FakeSimulator {
+  readonly calls: string[][] = [];
+  dialogs: UiNode[] = [];
+  /** Presses to ignore, as the real simulator does right after a dialog closes. */
+  ignorePresses = 0;
+  /** While true, presses do nothing, as when a modal dialog is open. */
+  blocked = false;
+  onAction: (node: UiNode, action: string, value?: string) => void = () => {};
+
+  constructor(readonly entries: Entry[]) {}
+
+  find = (...path: string[]) => this.entries.find((entry) => entry.path.join(">") === path.join(">"))!;
+  presses = () => this.calls.filter(([command]) => command === "menu").map((args) => args.slice(2));
+
+  private items(): MenuItem[] {
+    const items = new Map<string, MenuItem>();
+    for (const entry of this.entries) {
+      for (let length = 1; length < entry.path.length; length++) {
+        const path = entry.path.slice(0, length);
+        items.set(path.join(">"), { path, enabled: true, checked: false, hasSubmenu: true });
+      }
+      items.set(entry.path.join(">"), { path: entry.path, enabled: entry.enabled ?? true, checked: entry.checked ?? false, hasSubmenu: false });
+    }
+    return [...items.values()];
+  }
+
+  private at(route: string): UiNode {
+    const [first, ...rest] = route.split(".").map(Number);
+    return rest.reduce((node, index) => node.children!.find((child) => child.path.at(-1) === index)!, this.dialogs.find((dialog) => dialog.path[0] === first)!);
+  }
+
+  run = async (args: string[]): Promise<any> => {
+    this.calls.push(args);
+    switch (args[0]) {
+      case "menu-list": return { ok: true, items: this.items() };
+      case "menu": {
+        const entry = this.find(...args.slice(2));
+        if (!entry) return { ok: false, error: `Menu item not found: ${args.at(-1)}` };
+        if (this.blocked) return { ok: true };
+        if (this.ignorePresses > 0) { this.ignorePresses--; return { ok: true }; }
+        if (entry.kind === "toggle") entry.checked = !entry.checked;
+        if (entry.kind === "radio") {
+          const parent = entry.path.slice(0, -1).join(">");
+          for (const other of this.entries) if (other.path.slice(0, -1).join(">") === parent) other.checked = other === entry;
+        }
+        entry.onPress?.();
+        return { ok: true };
+      }
+      case "dialogs": return { ok: true, windows: this.dialogs };
+      case "ui-action": {
+        const node = this.at(args[1]);
+        if (args[2] === "close") {
+          this.dialogs = this.dialogs.filter((dialog) => dialog !== node);
+          return { ok: true };
+        }
+        this.onAction(node, args[2], args[3]);
+        return { ok: true };
+      }
+      default: throw new Error(`Unexpected native command: ${args.join(" ")}`);
+    }
+  };
+}
+
+/** A window whose text sits in one static text, like the simulator's warnings. */
+export function warning(title: string, text: string, index = 0): UiNode {
+  return { path: [index], AXRole: "AXWindow", AXTitle: title, children: [
+    { path: [index, 0], AXRole: "AXStaticText", AXValue: text },
+    { path: [index, 1], AXRole: "AXButton", AXTitle: "OK" },
+  ] };
+}
+
+/** Part of the real simulator's menu, in its real order. */
+export const REAL_MENU: Entry[] = [
+  { path: ["File", "Kill App"] },
+  { path: ["File", "Kill Device"] },
+  { path: ["File", "View Memory"] },
+  { path: ["File", "View Screen Heat Map"] },
+  { path: ["Settings", "Set User Profile"] },
+  { path: ["Settings", "Set Battery Status"] },
+  { path: ["Settings", "Units Display", "Statute"], kind: "radio", checked: true },
+  { path: ["Settings", "Units Display", "Metric"], kind: "radio" },
+  { path: ["Settings", "Connection Type", "BLE", "Not Initialized"], kind: "radio" },
+  { path: ["Settings", "Connection Type", "BLE", "Not Connected"], kind: "radio", checked: true },
+  { path: ["Settings", "Connection Type", "BLE", "Connected"], kind: "radio" },
+  { path: ["Settings", "Connection Type", "WiFi (Bulk Download/Media Sync)", "Not Connected"], kind: "radio", checked: true },
+  { path: ["Settings", "Connection Type", "WiFi (Bulk Download/Media Sync)", "Connected"], kind: "radio" },
+  { path: ["Settings", "Do Not Disturb"], kind: "toggle" },
+  { path: ["Settings", "Tones"], kind: "toggle", checked: true },
+  { path: ["Simulation", "Activity Data"] },
+  { path: ["Simulation", "Complications"], enabled: false },
+];

@@ -377,111 +377,62 @@ func getSubmenuChildren(element: AXUIElement) -> [AXUIElement] {
     return children
 }
 
-func handleMenu(args: [String]) {
-    var pathSegments: [String] = []
-    var idx = 0
-    while idx < args.count {
-        let arg = args[idx]
-        if arg == "--path" {
-            idx += 1
-            while idx < args.count && !args[idx].hasPrefix("--") {
-                let segment = args[idx]
-                if segment.contains(">") {
-                    let parts = segment.components(separatedBy: ">").map { $0.trimmingCharacters(in: .whitespaces) }
-                    pathSegments.append(contentsOf: parts.filter { !$0.isEmpty })
-                } else {
-                    let trimmed = segment.trimmingCharacters(in: .whitespaces)
-                    if !trimmed.isEmpty {
-                        pathSegments.append(trimmed)
-                    }
-                }
-                idx += 1
-            }
-        } else {
-            idx += 1
-        }
-    }
-    
-    guard !pathSegments.isEmpty else {
-        printJSON(["ok": false, "error": "Missing --path <items...>"])
-        return
-    }
-    
+/// The simulator, or the reason its windows and menus cannot be read.
+func simulatorElement() -> (app: NSRunningApplication, element: AXUIElement)? {
     guard let app = findSimulatorApp() else {
-        printJSON(["ok": false, "error": "Connect IQ simulator is not running"])
-        return
+        printJSON(["ok": false, "error": "Connect IQ simulator is not running"]); return nil
     }
-    
-    if !AXIsProcessTrusted() {
-        printJSON(["ok": false, "error": "Accessibility permission not granted"])
-        return
+    guard AXIsProcessTrusted() else {
+        printJSON(["ok": false, "error": "Accessibility permission not granted"]); return nil
     }
-    
-    let pid = app.processIdentifier
-    let appRef = AXUIElementCreateApplication(pid)
-    
-    var menuBarVal: AnyObject?
-    let menuBarErr = AXUIElementCopyAttributeValue(appRef, kAXMenuBarAttribute as CFString, &menuBarVal)
-    guard menuBarErr == .success, let menuBar = menuBarVal else {
-        printJSON(["ok": false, "error": "Failed to access simulator menu bar (AXError: \(menuBarErr.rawValue))"])
-        return
-    }
-    
-    var currentCandidates = getAXChildren(element: menuBar as! AXUIElement)
-    var matchedElement: AXUIElement? = nil
-    
-    for (segIdx, segment) in pathSegments.enumerated() {
-        let isLeaf = (segIdx == pathSegments.count - 1)
-        var found: AXUIElement? = nil
-        
-        for candidate in currentCandidates {
-            let title = getAXTitle(element: candidate) ?? ""
-            if title.caseInsensitiveCompare(segment) == .orderedSame ||
-               title.localizedCaseInsensitiveContains(segment) {
-                found = candidate
-                break
-            }
-            let subChildren = getAXChildren(element: candidate)
-            for sub in subChildren {
-                let subTitle = getAXTitle(element: sub) ?? ""
-                if subTitle.caseInsensitiveCompare(segment) == .orderedSame ||
-                   subTitle.localizedCaseInsensitiveContains(segment) {
-                    found = candidate
-                    break
-                }
-            }
-            if found != nil { break }
-        }
-        
-        guard let currentMatch = found else {
-            printJSON([
-                "ok": false,
-                "error": "Menu item '\(segment)' not found in path '\(pathSegments.joined(separator: " > "))'"
-            ])
-            return
-        }
-        
-        if isLeaf {
-            matchedElement = currentMatch
-        } else {
-            currentCandidates = getSubmenuChildren(element: currentMatch)
+    return (app, AXUIElementCreateApplication(app.processIdentifier))
+}
+
+/// The simulator's own menus. The first two are the Apple and application menus, whose items
+/// restart the Mac or quit the app; Window and Help belong to macOS too.
+func isSimulatorMenu(_ index: Int, _ item: AXUIElement) -> Bool {
+    return index > 1 && !["Window", "Help"].contains(getAXTitle(element: item) ?? "")
+}
+
+func simulatorMenus(_ appElement: AXUIElement) -> [AXUIElement] {
+    guard let bar = axAttribute(appElement, kAXMenuBarAttribute as String) else { return [] }
+    return getAXChildren(element: bar as! AXUIElement).enumerated().filter { isSimulatorMenu($0.offset, $0.element) }.map { $0.element }
+}
+
+func handleMenuList() {
+    guard let (_, appElement) = simulatorElement() else { return }
+    var items: [[String: Any]] = []
+    func visit(_ candidates: [AXUIElement], _ parent: [String]) {
+        for item in candidates {
+            guard let title = getAXTitle(element: item) else { continue } // Separators have none.
+            let path = parent + [title]
+            let submenu = getSubmenuChildren(element: item)
+            items.append(["path": path, "enabled": (axAttribute(item, kAXEnabledAttribute as String) as? Bool) ?? true,
+                          "checked": !((axAttribute(item, "AXMenuItemMarkChar") as? String) ?? "").isEmpty, "hasSubmenu": !submenu.isEmpty])
+            visit(submenu, path)
         }
     }
-    
-    guard let targetElement = matchedElement else {
-        printJSON(["ok": false, "error": "Could not resolve menu target"])
-        return
+    visit(simulatorMenus(appElement), [])
+    printJSON(["ok": !items.isEmpty, "items": items, "error": items.isEmpty ? "The simulator's menu bar could not be read" : NSNull()])
+}
+
+/// Presses the item with exactly these titles, as `menu-list` returned them.
+func handleMenu(args: [String]) {
+    let path = Array(args.drop { $0 != "--path" }.dropFirst())
+    guard !path.isEmpty else { printJSON(["ok": false, "error": "Missing --path <titles...>"]); return }
+    guard let (_, appElement) = simulatorElement() else { return }
+    var candidates = simulatorMenus(appElement)
+    var target: AXUIElement?
+    for title in path {
+        target = candidates.first { getAXTitle(element: $0) == title }
+        guard let found = target else {
+            printJSON(["ok": false, "error": "Menu item '\(title)' not found in '\(path.joined(separator: " > "))'"]); return
+        }
+        candidates = getSubmenuChildren(element: found)
     }
-    
-    let pressErr = AXUIElementPerformAction(targetElement, kAXPressAction as CFString)
-    if pressErr == .success {
-        printJSON(["ok": true, "path": pathSegments])
-    } else {
-        printJSON([
-            "ok": false,
-            "error": "Failed to perform press action on menu item '\(pathSegments.last ?? "")' (AXError: \(pressErr.rawValue))"
-        ])
-    }
+    let error = AXUIElementPerformAction(target!, kAXPressAction as CFString)
+    printJSON(error == .success ? ["ok": true, "path": path]
+        : ["ok": false, "error": "Could not press '\(path.joined(separator: " > "))' (AXError \(error.rawValue))"])
 }
 
 func findWindow(_ appRef: AXUIElement, title: String) -> AXUIElement? {
@@ -542,67 +493,104 @@ func axAttribute(_ element: AXUIElement, _ name: String) -> AnyObject? {
     return nil
 }
 
-func handleUITree(args: [String]) {
-    guard let app = findSimulatorApp(), AXIsProcessTrusted() else {
-        printJSON(["ok": false, "error": "Simulator or Accessibility permission unavailable"]); return
-    }
-    let maxDepth = min(14, max(1, Int(args.first ?? "7") ?? 7))
+func frame(_ element: AXUIElement) -> [String: Double]? {
+    guard let position = axAttribute(element, kAXPositionAttribute as String), let size = axAttribute(element, kAXSizeAttribute as String) else { return nil }
+    var origin = CGPoint.zero, extent = CGSize.zero
+    guard AXValueGetValue(position as! AXValue, .cgPoint, &origin), AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+    return ["x": Double(origin.x), "y": Double(origin.y), "width": Double(extent.width), "height": Double(extent.height)]
+}
+
+/// Describes elements down to `maxDepth`, and at most 5000 of them.
+struct TreeReader {
+    let maxDepth: Int
     var count = 0
-    func visit(_ element: AXUIElement, _ route: [Int], _ depth: Int) -> [String: Any] {
+
+    mutating func node(_ element: AXUIElement, _ route: [Int], _ depth: Int = 0) -> [String: Any] {
         count += 1
         var node: [String: Any] = ["path": route]
-        for key in ["AXRole", "AXTitle", "AXDescription", "AXIdentifier", "AXValue", "AXEnabled"] {
-            if let value = axAttribute(element, key) {
-                if let text = value as? String { node[key] = text }
-                else if let number = value as? NSNumber { node[key] = number }
-            }
+        for key in ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXIdentifier", "AXValue", "AXEnabled"] {
+            let value = axAttribute(element, key)
+            if let text = value as? String { node[key] = text }
+            else if let number = value as? NSNumber { node[key] = number }
+            else if let date = value as? Date { node[key] = ISO8601DateFormatter().string(from: date) }
         }
+        let role = node["AXRole"] as? String ?? ""
+        if !role.hasPrefix("AXMenu"), let frame = frame(element) { node["AXFrame"] = frame }
         var actions: CFArray?
         if AXUIElementCopyActionNames(element, &actions) == .success, let names = actions { node["actions"] = names }
         let children = getAXChildren(element: element)
         node["childCount"] = children.count
-        if depth < maxDepth {
-            var mapped: [[String: Any]] = []
-            for (offset, child) in children.enumerated() {
-                if count >= 5000 { node["truncated"] = true; break }
-                mapped.append(visit(child, route + [offset], depth + 1))
-            }
-            node["children"] = mapped
-        } else if !children.isEmpty { node["truncated"] = true }
+        guard depth < maxDepth else { if !children.isEmpty { node["truncated"] = true }; return node }
+        var mapped: [[String: Any]] = []
+        for (index, child) in children.enumerated() {
+            if role == "AXMenuBar" && !isSimulatorMenu(index, child) { continue } // Paths keep their numbers.
+            if count >= 5000 { node["truncated"] = true; break }
+            mapped.append(self.node(child, route + [index], depth + 1))
+        }
+        node["children"] = mapped
         return node
     }
-    let appElement = AXUIElementCreateApplication(app.processIdentifier)
-    var childValue: AnyObject?
-    let childError = AXUIElementCopyAttributeValue(appElement, kAXChildrenAttribute as CFString, &childValue)
-    let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).filter { ($0[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier }
-    printJSON(["ok": childError == .success, "AXError": childError.rawValue, "pid": app.processIdentifier, "windows": windows, "tree": visit(appElement, [], 0)])
+}
+
+func handleUITree(args: [String]) {
+    guard let (app, appElement) = simulatorElement() else { return }
+    var reader = TreeReader(maxDepth: min(14, max(1, Int(args.first ?? "7") ?? 7)))
+    printJSON(["ok": true, "pid": app.processIdentifier, "tree": reader.node(appElement, [])])
+}
+
+func isMainWindow(_ element: AXUIElement) -> Bool { return (getAXTitle(element: element) ?? "").hasPrefix("CIQ Simulator") }
+
+/// Every simulator window except the watch, plus sheets attached to it.
+func handleDialogs() {
+    guard let (_, appElement) = simulatorElement() else { return }
+    var reader = TreeReader(maxDepth: 12)
+    var windows: [[String: Any]] = []
+    for (index, child) in getAXChildren(element: appElement).enumerated() where axAttribute(child, kAXRoleAttribute as String) as? String == "AXWindow" {
+        if !isMainWindow(child) { windows.append(reader.node(child, [index])); continue }
+        for (sheetIndex, sheet) in getAXChildren(element: child).enumerated() where axAttribute(sheet, kAXRoleAttribute as String) as? String == "AXSheet" {
+            windows.append(reader.node(sheet, [index, sheetIndex]))
+        }
+    }
+    printJSON(["ok": true, "windows": windows])
+}
+
+/// Leaves a window without applying it: its close button, else Cancel, else its only way out.
+func closeWindow(_ window: AXUIElement) -> AXError {
+    if isMainWindow(window) { return .illegalArgument }
+    for name in [kAXCloseButtonAttribute, kAXCancelButtonAttribute] {
+        if let button = axAttribute(window, name as String) { return AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) }
+    }
+    if let cancel = findButton(window, title: "Cancel") { return AXUIElementPerformAction(cancel, kAXPressAction as CFString) }
+    let titled = getAXChildren(element: window).filter { axAttribute($0, kAXRoleAttribute as String) as? String == "AXButton" && getAXTitle(element: $0) != nil }
+    return titled.count == 1 ? AXUIElementPerformAction(titled[0], kAXPressAction as CFString) : .actionUnsupported
 }
 
 func handleUIAction(args: [String]) {
-    guard args.count >= 2, let app = findSimulatorApp(), AXIsProcessTrusted() else {
-        printJSON(["ok": false, "error": "Missing path/action or simulator access"]); return
-    }
+    guard args.count >= 2 else { printJSON(["ok": false, "error": "Missing path or action"]); return }
+    guard var (_, element) = simulatorElement() else { return }
     let parts = args[0].split(separator: ".").compactMap { Int($0) }
     guard !parts.isEmpty, parts.count == args[0].split(separator: ".").count else {
         printJSON(["ok": false, "error": "Invalid element path"]); return
     }
-    var element = AXUIElementCreateApplication(app.processIdentifier)
     for part in parts {
         let children = getAXChildren(element: element)
-        guard part >= 0 && part < children.count else { printJSON(["ok": false, "error": "Stale element path"]); return }
+        guard part >= 0 && part < children.count else { printJSON(["ok": false, "error": "Stale element path; inspect again"]); return }
+        if axAttribute(element, kAXRoleAttribute as String) as? String == "AXMenuBar" && !isSimulatorMenu(part, children[part]) {
+            printJSON(["ok": false, "error": "That menu belongs to macOS, not the simulator."]); return
+        }
         element = children[part]
     }
     let result: AXError
-    if args[1] == "select" {
-        result = AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
-    } else if args[1] == "focus" {
-        result = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-    } else if args[1] == "set" && args.count == 3 {
-        result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, args[2] as CFString)
-    } else if ["AXPress", "AXConfirm", "AXIncrement", "AXDecrement"].contains(args[1]) {
-        result = AXUIElementPerformAction(element, args[1] as CFString)
-    } else { printJSON(["ok": false, "error": "Unsupported action"]); return }
-    printJSON(["ok": result == .success, "AXError": result.rawValue])
+    switch args[1] {
+    case "select": result = AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+    case "focus": result = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    case "set" where args.count == 3: result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, args[2] as CFString)
+    case "close": result = closeWindow(element)
+    case "AXPress", "AXConfirm", "AXIncrement", "AXDecrement": result = AXUIElementPerformAction(element, args[1] as CFString)
+    default: printJSON(["ok": false, "error": "Unsupported action"]); return
+    }
+    printJSON(result == .success ? ["ok": true, "AXError": 0]
+        : ["ok": false, "AXError": result.rawValue, "error": "The element refused \(args[1]) (AXError \(result.rawValue))"])
 }
 
 /// Runs one command and returns its answer.
@@ -642,7 +630,7 @@ func main() {
 
 func dispatch(_ args: [String]) {
     guard let cmd = args.first else {
-        printJSON(["ok": false, "unknownCommand": true, "error": "No command specified. Usage: macos-bridge <serve|window-info|activate|raise|click|drag|key|menu|ui-tree|ui-action|storage-close|terminate|ocr> [options]"])
+        printJSON(["ok": false, "unknownCommand": true, "error": "No command specified. Usage: macos-bridge <serve|window-info|activate|raise|click|drag|key|menu-list|menu|dialogs|ui-tree|ui-action|storage-close|terminate|ocr> [options]"])
         return
     }
     
@@ -658,8 +646,12 @@ func dispatch(_ args: [String]) {
         handleDrag(args: subArgs)
     case "key":
         handleKey(args: subArgs)
+    case "menu-list":
+        handleMenuList()
     case "menu":
         handleMenu(args: subArgs)
+    case "dialogs":
+        handleDialogs()
     case "ui-tree":
         handleUITree(args: subArgs)
     case "ui-action":

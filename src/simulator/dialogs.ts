@@ -1,0 +1,71 @@
+import { runBridgeCommand } from "./bridge.js";
+import type { Rect } from "../types.js";
+
+/** Runs one native command; tests pass a fake. */
+export type Native = (args: string[], timeoutMs?: number) => Promise<any>;
+
+/** One element of the simulator's windows, as macOS Accessibility or Windows UI Automation reports it. */
+export interface UiNode {
+  path: number[];
+  AXRole?: string;
+  AXSubrole?: string;
+  AXTitle?: string;
+  AXDescription?: string;
+  AXValue?: string | number;
+  AXEnabled?: boolean;
+  AXFrame?: Rect;
+  className?: string;
+  children?: UiNode[];
+}
+
+/** Any simulator window besides the watch itself. */
+export interface SimulatorDialog {
+  title: string;
+  text: string[];
+  node: UiNode;
+}
+
+export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Runs a native command and turns a refusal into an error. */
+export async function native(run: Native, args: string[]): Promise<any> {
+  const result = await run(args);
+  if (result?.ok === false) throw new Error(result.error ?? `The simulator refused "${args[0]}".`);
+  return result;
+}
+
+const isWindow = (node: UiNode) => /Window|Sheet/.test(node.AXRole ?? "");
+const isText = (node: UiNode) => node.AXRole === "AXStaticText" || node.AXRole === "ControlType.Text";
+
+/** The static texts in a window, in order, leaving out windows opened from it. */
+export function dialogText(node: UiNode): string[] {
+  return (node.children ?? []).flatMap((child) => {
+    if (isWindow(child)) return [];
+    const text = isText(child) ? String(child.AXValue ?? child.AXTitle ?? "").trim() : "";
+    return [...(text ? [text] : []), ...dialogText(child)];
+  });
+}
+
+export async function listDialogs(run: Native = runBridgeCommand): Promise<SimulatorDialog[]> {
+  const { windows } = await native(run, ["dialogs"]) as { windows?: UiNode[] };
+  return (windows ?? []).map((node) => ({ title: node.AXTitle ?? "", text: dialogText(node), node }));
+}
+
+/** Names a dialog and what it says, for messages. */
+export function describeDialog({ title, text }: SimulatorDialog): string {
+  return `"${title || "untitled"}"${text.length ? `: ${text.join(" ").slice(0, 400)}` : ""}`;
+}
+
+/** Closes a dialog without applying anything, and makes sure it is gone. */
+export async function closeDialog(dialog: SimulatorDialog, run: Native = runBridgeCommand): Promise<void> {
+  // Paths shift when a window closes, so count windows that look the same.
+  const same = async () => (await listDialogs(run)).filter((other) => describeDialog(other) === describeDialog(dialog)).length;
+  const before = await same();
+  if (!before) return;
+  await native(run, ["ui-action", dialog.node.path.join("."), "close"]);
+  for (let i = 0; i < 20; i++) {
+    if ((await same()) < before) return;
+    await sleep(100);
+  }
+  throw new Error(`The dialog did not close: ${describeDialog(dialog)}.`);
+}

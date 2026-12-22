@@ -47,6 +47,60 @@ public static class GarminWin {
  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetMenuString(IntPtr h, uint item, System.Text.StringBuilder value, int max, uint flags);
  [DllImport("user32.dll")] public static extern uint GetMenuItemID(IntPtr h, int index);
  [DllImport("user32.dll")] public static extern uint GetMenuState(IntPtr h, uint item, uint flags);
+ private delegate bool WindowCallback(IntPtr h, IntPtr l);
+ [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr l);
+ [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, System.Text.StringBuilder value, int max);
+ public static string Title(IntPtr h) { var value = new System.Text.StringBuilder(512); GetWindowText(h, value, 512); return value.ToString(); }
+ // .NET's MainWindowHandle is whichever unowned window is in front, which may be a memory or
+ // heat map window. The watch is the one whose title starts with "CIQ Simulator".
+ public static IntPtr WatchWindow(int process, IntPtr fallback) {
+   IntPtr found = IntPtr.Zero;
+   EnumWindows(delegate(IntPtr h, IntPtr l) {
+     uint owner; GetWindowThreadProcessId(h, out owner);
+     if (owner != process || !IsWindowVisible(h) || !Title(h).StartsWith("CIQ Simulator")) return true;
+     found = h; return false;
+   }, IntPtr.Zero);
+   return found == IntPtr.Zero ? fallback : found;
+ }
+ private static string MenuTitle(IntPtr menu, int index) {
+   var value = new System.Text.StringBuilder(512); GetMenuString(menu, (uint)index, value, 512, 1024);
+   return value.ToString().Split('\t')[0].Replace("&", "").Trim();
+ }
+ public static System.Collections.ArrayList ListMenu(IntPtr window) {
+   var items = new System.Collections.ArrayList(); UIntPtr result; IntPtr bar = GetMenu(window);
+   SendMessageTimeout(window, 0x116, new UIntPtr((ulong)bar.ToInt64()), IntPtr.Zero, 2, 1000, out result); // WM_INITMENU
+   ListMenu(window, bar, new string[0], items);
+   return items;
+ }
+ private static void ListMenu(IntPtr window, IntPtr menu, string[] parent, System.Collections.ArrayList items) {
+   for (int i = 0; i < GetMenuItemCount(menu); i++) {
+     string title = MenuTitle(menu, i);
+     if (title == "" || (parent.Length == 0 && (title == "Window" || title == "Help"))) continue;
+     var path = new string[parent.Length + 1]; parent.CopyTo(path, 0); path[parent.Length] = title;
+     uint state = GetMenuState(menu, (uint)i, 1024); IntPtr submenu = GetSubMenu(menu, i);
+     var item = new System.Collections.Hashtable();
+     item["path"] = path; item["enabled"] = (state & 3) == 0; item["checked"] = (state & 8) != 0; item["hasSubmenu"] = submenu != IntPtr.Zero;
+     items.Add(item);
+     if (submenu == IntPtr.Zero) continue;
+     UIntPtr result; // WM_INITMENUPOPUP lets the app update check marks first, as when a person opens the menu.
+     SendMessageTimeout(window, 0x117, new UIntPtr((ulong)submenu.ToInt64()), new IntPtr(i), 2, 1000, out result);
+     ListMenu(window, submenu, path, items);
+   }
+ }
+ public static bool PressMenu(IntPtr window, string[] path) {
+   IntPtr menu = GetMenu(window); int index = -1;
+   for (int depth = 0; depth < path.Length; depth++) {
+     if (depth > 0) menu = GetSubMenu(menu, index);
+     index = -1;
+     for (int i = 0; i < GetMenuItemCount(menu); i++) if (MenuTitle(menu, i) == path[depth]) { index = i; break; }
+     if (index < 0) throw new ArgumentException("Menu item '" + path[depth] + "' not found in '" + String.Join(" > ", path) + "'");
+     if ((GetMenuState(menu, (uint)index, 1024) & 3) != 0) throw new ArgumentException("Menu item is disabled: " + path[depth]);
+   }
+   uint id = GetMenuItemID(menu, index);
+   if (id == UInt32.MaxValue) throw new ArgumentException("'" + String.Join(" > ", path) + "' is a submenu");
+   return PostMessage(window, 0x111, new UIntPtr(id), IntPtr.Zero); // WM_COMMAND
+ }
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, UIntPtr w, IntPtr l);
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
@@ -64,11 +118,14 @@ function simulator {
     $_.MainWindowHandle -ne 0 -and $_.Path -and [string]::Equals([GarminWin]::LongPath([IO.Path]::GetFullPath($_.Path)), $expected, [StringComparison]::OrdinalIgnoreCase)
   })
   if ($candidates.Count -gt 1) { throw 'Multiple Garmin simulators match the SDK executable; close the extra instances' }
-  if ($candidates.Count -eq 1) { return $candidates[0] }
+  if ($candidates.Count -eq 1) {
+    $window=[GarminWin]::WatchWindow($candidates[0].Id,$candidates[0].MainWindowHandle)
+    return Add-Member -InputObject $candidates[0] -NotePropertyName Watch -NotePropertyValue $window -PassThru
+  }
 }
 function win { $p = simulator; if (!$p) { throw 'Connect IQ simulator window is not running' }; return $p }
 function focusWindow($process) {
-  $handle=$process.MainWindowHandle
+  $handle=$process.Watch
   if ([GarminWin]::IsIconic($handle)) { [void][GarminWin]::ShowWindow($handle,9) }
   for ($i=0; $i -lt 2; $i++) {
     if ([GarminWin]::GetForegroundWindow() -eq $handle) { break }
@@ -86,10 +143,32 @@ function focusWindow($process) {
 }
 function inputWindow {
   $process=win
-  if ([GarminWin]::GetForegroundWindow() -ne $process.MainWindowHandle) { throw 'Simulator is not the foreground window; no input was sent. Bring its main window to the foreground and retry.' }
+  if ([GarminWin]::GetForegroundWindow() -ne $process.Watch) { throw 'Simulator is not the foreground window; no input was sent. Bring its main window to the foreground and retry.' }
   return $process
 }
-function root($p) { [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle) }
+function root($p) { [System.Windows.Automation.AutomationElement]::FromHandle($p.Watch) }
+# The simulator's windows, the watch first. Windows opened from another one appear inside it.
+function appWindows($process) {
+  $list=@(root $process)
+  $condition=New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ProcessIdProperty),$process.Id
+  foreach ($window in [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,$condition)) {
+    if ($window.Current.NativeWindowHandle -ne $process.Watch.ToInt64() -and $window.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window) { $list += $window }
+  }
+  return ,$list
+}
+function elementAt($process,$route) {
+  $kids=appWindows $process
+  foreach ($part in $route.Split('.')) {
+    $i=0; if (![int]::TryParse($part,[ref]$i) -or $i -lt 0 -or $i -ge $kids.Count) { throw 'Invalid or stale element path; inspect again' }
+    $el=$kids[$i]; $kids=children $el
+  }
+  return $el
+}
+function addDialogs($el,$route,$isWatch) {
+  if (!$isWatch) { $script:count=0; [void]$script:dialogs.Add((tree $el $route 0 12)) }
+  $kids=children $el
+  for ($i=0; $i -lt $kids.Count; $i++) { if ($kids[$i].Current.ControlType -eq [System.Windows.Automation.ControlType]::Window) { addDialogs $kids[$i] ($route + $i) $false } }
+}
 function children($el) { $w=[System.Windows.Automation.TreeWalker]::ControlViewWalker; $r=@(); $c=$w.GetFirstChild($el); while ($null -ne $c) { $r += $c; $c=$w.GetNextSibling($c) }; return ,$r }
 function invokeElement($el) {
   $process = win
@@ -114,8 +193,12 @@ function awaitWinRT($operation, $type) {
   $task = $method.MakeGenericMethod($type).Invoke($null, @($operation)); $task.GetAwaiter().GetResult()
 }
 function tree($el,$route,$depth,$max) {
-  $script:count++; $kids=children $el
-  $node=@{path=@($route); AXRole=$el.Current.ControlType.ProgrammaticName; AXTitle=$el.Current.Name; AXIdentifier=$el.Current.AutomationId; AXEnabled=$el.Current.IsEnabled; childCount=$kids.Count}
+  $script:count++; $kids=children $el; $info=$el.Current
+  $node=@{path=@($route); AXRole=$info.ControlType.ProgrammaticName; AXTitle=$info.Name; AXIdentifier=$info.AutomationId; AXEnabled=$info.IsEnabled; className=$info.ClassName; childCount=$kids.Count}
+  $box=$info.BoundingRectangle; if (!$box.IsEmpty) { $node.AXFrame=@{x=$box.X; y=$box.Y; width=$box.Width; height=$box.Height} }
+  $pattern=$null
+  if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) { $node.AXValue=$pattern.Current.Value }
+  elseif ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)) { $node.AXValue=[int]($pattern.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) }
   if ($depth -lt $max -and $script:count -lt 5000) { $nodes=@(); for ($i=0; $i -lt $kids.Count -and $script:count -lt 5000; $i++) { $nodes += (tree $kids[$i] ($route + $i) ($depth+1) $max) }; $node.children=$nodes } elseif ($kids.Count) { $node.truncated=$true }; return $node
 }
 function run {
@@ -125,18 +208,34 @@ function run {
  'window-info' {
   $p=simulator; $permissions=@{screenRecording=$true; accessibility=$true}
   if (!$p) { output @{running=$false; permissions=$permissions; error='Connect IQ simulator is not running'}; break }
-  $r=New-Object GarminWin+RECT; [void][GarminWin]::GetWindowRect($p.MainWindowHandle,[ref]$r); $pt=New-Object GarminWin+POINT; [void][GarminWin]::ClientToScreen($p.MainWindowHandle,[ref]$pt)
-  $dpiX=[uint32]0; $dpiY=[uint32]0; if ([GarminWin]::GetDpiForMonitor([GarminWin]::MonitorFromWindow($p.MainWindowHandle,2),0,[ref]$dpiX,[ref]$dpiY) -ne 0 -or $dpiX -eq 0) { throw 'Unable to determine simulator monitor DPI' }
-  output @{running=$true; pid=$p.Id; title=$p.MainWindowTitle; windowId=$p.MainWindowHandle.ToInt64(); bounds=@{x=$r.Left; y=$r.Top; width=($r.Right-$r.Left); height=($r.Bottom-$r.Top)}; contentOffset=@{x=($pt.X-$r.Left); y=($pt.Y-$r.Top)}; scale=($dpiX/96.0); permissions=$permissions}
+  $r=New-Object GarminWin+RECT; [void][GarminWin]::GetWindowRect($p.Watch,[ref]$r); $pt=New-Object GarminWin+POINT; [void][GarminWin]::ClientToScreen($p.Watch,[ref]$pt)
+  $dpiX=[uint32]0; $dpiY=[uint32]0; if ([GarminWin]::GetDpiForMonitor([GarminWin]::MonitorFromWindow($p.Watch,2),0,[ref]$dpiX,[ref]$dpiY) -ne 0 -or $dpiX -eq 0) { throw 'Unable to determine simulator monitor DPI' }
+  output @{running=$true; pid=$p.Id; title=[GarminWin]::Title($p.Watch); windowId=$p.Watch.ToInt64(); bounds=@{x=$r.Left; y=$r.Top; width=($r.Right-$r.Left); height=($r.Bottom-$r.Top)}; contentOffset=@{x=($pt.X-$r.Left); y=($pt.Y-$r.Top)}; scale=($dpiX/96.0); permissions=$permissions}
  }
  { $_ -in 'activate','raise' } { output (focusWindow (win)) }
- 'capture' { $p=win; if ($p.MainWindowHandle.ToInt64() -ne [long]$a[1]) { throw 'Simulator window changed' }; $r=New-Object GarminWin+RECT; [void][GarminWin]::GetWindowRect($p.MainWindowHandle,[ref]$r); $s=[double]::Parse($a[3],[System.Globalization.CultureInfo]::InvariantCulture); $b=New-Object System.Drawing.Bitmap ([int](($r.Right-$r.Left)/$s)),([int](($r.Bottom-$r.Top)/$s)); $g=[System.Drawing.Graphics]::FromImage($b); try { $dc=$g.GetHdc(); try { if (![GarminWin]::PrintWindow($p.MainWindowHandle,$dc,2)) { throw 'Unable to capture simulator window' } } finally { $g.ReleaseHdc($dc) }; $b.Save([string]$a[2],[System.Drawing.Imaging.ImageFormat]::Png) } finally { $g.Dispose(); $b.Dispose() }; output @{ok=$true} }
+ 'capture' { $p=win; if ($p.Watch.ToInt64() -ne [long]$a[1]) { throw 'Simulator window changed' }; $r=New-Object GarminWin+RECT; [void][GarminWin]::GetWindowRect($p.Watch,[ref]$r); $s=[double]::Parse($a[3],[System.Globalization.CultureInfo]::InvariantCulture); $b=New-Object System.Drawing.Bitmap ([int](($r.Right-$r.Left)/$s)),([int](($r.Bottom-$r.Top)/$s)); $g=[System.Drawing.Graphics]::FromImage($b); try { $dc=$g.GetHdc(); try { if (![GarminWin]::PrintWindow($p.Watch,$dc,2)) { throw 'Unable to capture simulator window' } } finally { $g.ReleaseHdc($dc) }; $b.Save([string]$a[2],[System.Drawing.Imaging.ImageFormat]::Png) } finally { $g.Dispose(); $b.Dispose() }; output @{ok=$true} }
  'click' { [void](inputWindow); [void][GarminWin]::SetCursorPos([int](opt '--x' 0),[int](opt '--y' 0)); [GarminWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero); try { Start-Sleep -Milliseconds ([int](opt '--hold-ms' 80)) } finally { [GarminWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }; output @{ok=$true} }
  'drag' { [void](inputWindow); $x1=[int](opt '--x1' 0); $y1=[int](opt '--y1' 0); $x2=[int](opt '--x2' 0); $y2=[int](opt '--y2' 0); $duration=[Math]::Max(20,[int](opt '--duration-ms' 400)); [void][GarminWin]::SetCursorPos($x1,$y1); [GarminWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero); try { for ($i=1;$i -le 20;$i++) { [void][GarminWin]::SetCursorPos([int]($x1+($x2-$x1)*$i/20),[int]($y1+($y2-$y1)*$i/20)); Start-Sleep -Milliseconds ([int]($duration/20)) } } finally { [GarminWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }; output @{ok=$true} }
  'key' { [void](inputWindow); $v=[byte](opt '--code' 0); [GarminWin]::keybd_event($v,0,0,[UIntPtr]::Zero); try { Start-Sleep -Milliseconds ([int](opt '--hold-ms' 80)) } finally { [GarminWin]::keybd_event($v,0,2,[UIntPtr]::Zero) }; output @{ok=$true} }
- 'menu' { $p=win; $menu=[GarminWin]::GetMenu($p.MainWindowHandle); $parts=@($a[2..($a.Count-1)]); for ($j=0;$j -lt $parts.Count;$j++) { $found=-1; for ($i=0;$i -lt [GarminWin]::GetMenuItemCount($menu);$i++) { $label=New-Object System.Text.StringBuilder 512; [void][GarminWin]::GetMenuString($menu,$i,$label,512,1024); if (($label.ToString().Split("`t")[0] -replace '&','').Trim() -eq $parts[$j]) { $found=$i; break } }; if ($found -lt 0) { throw "Menu item not found: $($parts[$j])" }; if (([GarminWin]::GetMenuState($menu,$found,1024) -band 3) -ne 0) { throw "Menu item is disabled: $($parts[$j])" }; if ($j -eq $parts.Count-1) { $id=[GarminWin]::GetMenuItemID($menu,$found); if ($id -eq [uint32]::MaxValue -or ![GarminWin]::PostMessage($p.MainWindowHandle,273,[UIntPtr]$id,[IntPtr]::Zero)) { throw 'Unable to invoke menu item' } } else { $menu=[GarminWin]::GetSubMenu($menu,$found); if ($menu -eq [IntPtr]::Zero) { throw 'Menu has no submenu' } } }; output @{ok=$true; path=$parts} }
- 'ui-tree' { $p=win; $script:count=0; output @{ok=$true; pid=$p.Id; tree=(tree (root $p) @() 0 ([Math]::Min(14,[Math]::Max(1,[int]$a[1]))))} }
- 'ui-action' { $el=root (win); foreach ($part in $a[1].Split('.')) { $kids=children $el; $i=0; if (![int]::TryParse($part,[ref]$i) -or $i -lt 0 -or $i -ge $kids.Count) { throw 'Invalid or stale element path' }; $el=$kids[$i] }; switch ($a[2]) { 'focus' { $el.SetFocus() } 'select' { $el.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } 'set' { $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue([string]$a[3]) } { $_ -in 'AXPress','AXConfirm' } { invokeElement $el } { $_ -in 'AXIncrement','AXDecrement' } { $p=$el.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern); $delta=$p.Current.SmallChange; if ($_ -eq 'AXDecrement') { $delta=-$delta }; $p.SetValue([Math]::Max($p.Current.Minimum,[Math]::Min($p.Current.Maximum,$p.Current.Value+$delta))) } default { throw 'Unsupported UI action' } }; output @{ok=$true} }
+ 'menu-list' { $items=[GarminWin]::ListMenu((win).Watch); if (!$items.Count) { throw "The simulator's menu bar could not be read" }; output @{ok=$true; items=$items} }
+ 'menu' { $path=[string[]]@($a[2..($a.Count-1)]); if (![GarminWin]::PressMenu((win).Watch,$path)) { throw 'Unable to invoke menu item' }; output @{ok=$true; path=$path} }
+ 'dialogs' {
+  $script:dialogs=New-Object System.Collections.ArrayList; $windows=appWindows (win)
+  for ($i=0; $i -lt $windows.Count; $i++) { addDialogs $windows[$i] @($i) ($i -eq 0) }
+  output @{ok=$true; windows=$script:dialogs}
+ }
+ 'ui-tree' {
+  $p=win; $script:count=0; $max=[Math]::Min(14,[Math]::Max(1,[int]$a[1])); $windows=appWindows $p; $nodes=@()
+  for ($i=0; $i -lt $windows.Count; $i++) { $nodes += (tree $windows[$i] @($i) 1 $max) }
+  output @{ok=$true; pid=$p.Id; tree=@{path=@(); AXRole='Application'; childCount=$windows.Count; children=$nodes}}
+ }
+ 'ui-action' { $process=win; $el=elementAt $process $a[1]; switch ($a[2]) { 'focus' { $el.SetFocus() } 'select' { $el.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } 'set' { $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue([string]$a[3]) } { $_ -in 'AXPress','AXConfirm' } { invokeElement $el } { $_ -in 'AXIncrement','AXDecrement' } { $p=$el.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern); $delta=$p.Current.SmallChange; if ($_ -eq 'AXDecrement') { $delta=-$delta }; $p.SetValue([Math]::Max($p.Current.Minimum,[Math]::Min($p.Current.Maximum,$p.Current.Value+$delta))) } 
+  'close' {
+   $handle=[IntPtr]$el.Current.NativeWindowHandle
+   if ($handle -eq [IntPtr]::Zero -or $handle -eq $process.Watch) { throw 'Only a dialog can be closed; use terminate_simulator for the simulator itself' }
+   if (![GarminWin]::PostMessage($handle,0x10,[UIntPtr]::Zero,[IntPtr]::Zero)) { throw 'The dialog could not be closed' }
+  }
+  default { throw 'Unsupported UI action' } }; output @{ok=$true} }
  'storage-close' {
   $p=win; $dialog=storageEditor $p
   if (!$dialog) { output @{ok=$true; alreadyClosed=$true}; break }
@@ -166,7 +265,7 @@ function run {
     } finally { $bitmap.Dispose() }
   } finally { $stream.Dispose() }
  }
- 'terminate' { $p=simulator; if (!$p) { output @{ok=$true; alreadyStopped=$true}; break }; if ($a -contains '--force') { $p.Kill() } else { [void]$p.CloseMainWindow() }; $stopped=$p.WaitForExit(8000); $result=@{ok=$stopped; terminated=$stopped; pid=$p.Id}; if (!$stopped) { $result.error='The simulator did not close within 8 seconds. A dialog may be open; force ends it without saving.' }; output $result }
+ 'terminate' { $p=simulator; if (!$p) { output @{ok=$true; alreadyStopped=$true}; break }; if ($a -contains '--force') { $p.Kill() } else { [void][GarminWin]::PostMessage($p.Watch,0x10,[UIntPtr]::Zero,[IntPtr]::Zero) }; $stopped=$p.WaitForExit(8000); $result=@{ok=$stopped; terminated=$stopped; pid=$p.Id}; if (!$stopped) { $result.error='The simulator did not close within 8 seconds. A dialog may be open; force ends it without saving.' }; output $result }
  default { throw "Unsupported Windows bridge command: $($a[0])" }
  }
 } catch { output @{ok=$false; error=$_.Exception.Message} }

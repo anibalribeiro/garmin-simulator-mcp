@@ -1,10 +1,19 @@
-import { readSimulatorIni } from "../config/sdk-locator.js";
-import { triggerMenu } from "../simulator/bridge.js";
+import { runBridgeCommand } from "../simulator/bridge.js";
+import { describeDialog, type Native } from "../simulator/dialogs.js";
+import { listMenu, pressMenu } from "../simulator/menu.js";
 import {
   captureAndFormatScreenshot,
-  getActiveDeviceId,
   type McpToolContent,
 } from "./shared.js";
+
+/** Presses a menu item and describes what came of it. */
+async function pressAndDescribe(path: string[], run: Native, expect?: { checked: boolean }): Promise<string> {
+  const { item, verified, dialogs } = await pressMenu(path, expect, run);
+  const outcome = item.checked ? "; it is now selected." : verified ? "; it took effect."
+    : ". It has no check mark, so nothing on screen confirms the result.";
+  return `Pressed "${item.path.join(" > ")}"${outcome}` +
+    (dialogs.length ? ` Open dialogs: ${dialogs.map(describeDialog).join("; ")}.` : "");
+}
 
 /**
  * Tool handler: trigger_menu_action
@@ -13,7 +22,7 @@ export async function handleTriggerMenuAction(args: {
   menu_path: string[];
   capture_after?: boolean;
   wait_ms?: number;
-}): Promise<{
+}, run: Native = runBridgeCommand): Promise<{
   content: McpToolContent[];
   isError?: boolean;
 }> {
@@ -22,25 +31,13 @@ export async function handleTriggerMenuAction(args: {
       throw new Error("menu_path must be a non-empty array of menu item titles.");
     }
 
-    const res = await triggerMenu(args.menu_path);
-    if (!res.ok) {
-      throw new Error(res.error ?? `Menu item "${args.menu_path.join(" > ")}" could not be triggered.`);
-    }
-
     const content: McpToolContent[] = [
-      {
-        type: "text",
-        text: `Successfully triggered menu item: "${args.menu_path.join(" > ")}".`,
-      },
+      { type: "text", text: await pressAndDescribe(args.menu_path, run) },
     ];
 
     if (args.capture_after !== false) {
       await new Promise((r) => setTimeout(r, args.wait_ms ?? 400));
-      const activeDeviceId = getActiveDeviceId();
-      const screenshotResult = await captureAndFormatScreenshot({
-        view: "screen",
-        deviceId: activeDeviceId,
-      });
+      const screenshotResult = await captureAndFormatScreenshot({ view: "screen" });
       content.push(...screenshotResult.mcpContent);
     }
 
@@ -67,44 +64,23 @@ export async function handleSetGlanceMode(args?: {
   enabled?: boolean;
   capture_after?: boolean;
   wait_ms?: number;
-}): Promise<{
+}, run: Native = runBridgeCommand): Promise<{
   content: McpToolContent[];
   isError?: boolean;
 }> {
   try {
-    let currentGlance: boolean | undefined;
-    try {
-      const ini = readSimulatorIni();
-      currentGlance = ini.glance;
-    } catch {
-      // Ignore ini read error
-    }
-
-    const targetEnabled = args?.enabled ?? (currentGlance === undefined ? true : !currentGlance);
-    const target = targetEnabled
-      ? ["Settings", "Glance Launch Mode", "Launch in Glance Mode"]
-      : ["Settings", "Glance Launch Mode", "Launch in Normal Mode"];
-    const res = await triggerMenu(target);
-    if (!res.ok) {
-      throw new Error(
-        res.error ?? `Failed to trigger '${target.join(" > ")}' in Connect IQ simulator.`
-      );
-    }
+    const path = (glance: boolean) => ["Settings", "Glance Launch Mode", glance ? "Launch in Glance Mode" : "Launch in Normal Mode"];
+    const current = (await listMenu(run)).some((item) => item.checked && item.path.at(-1) === path(true)[2]);
+    const target = args?.enabled ?? !current;
+    const pressed = await pressAndDescribe(path(target), run, { checked: true });
 
     const content: McpToolContent[] = [
-      {
-        type: "text",
-        text: `Toggled Glance View in Connect IQ simulator${args?.enabled !== undefined ? ` (target: ${args.enabled ? "enabled" : "disabled"})` : ""}.`,
-      },
+      { type: "text", text: `Glance mode is ${target ? "on" : "off"}. ${pressed}` },
     ];
 
     if (args?.capture_after !== false) {
       await new Promise((r) => setTimeout(r, args?.wait_ms ?? 400));
-      const activeDeviceId = getActiveDeviceId();
-      const screenshotResult = await captureAndFormatScreenshot({
-        view: "screen",
-        deviceId: activeDeviceId,
-      });
+      const screenshotResult = await captureAndFormatScreenshot({ view: "screen" });
       content.push(...screenshotResult.mcpContent);
     }
 

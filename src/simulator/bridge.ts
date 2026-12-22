@@ -181,15 +181,6 @@ export async function sendKeyCode(keyCode: number, holdMs?: number): Promise<voi
 }
 
 /**
- * Triggers a menu item via macOS Accessibility (AXUIElement).
- */
-export async function triggerMenu(
-  menuPath: string[]
-): Promise<{ ok: boolean; error?: string }> {
-  return await runBridgeCommand(["menu", "--path", ...menuPath]);
-}
-
-/**
  * Captures raw window PNG buffer for a given CGWindowID using macOS /usr/sbin/screencapture.
  */
 export async function captureRawWindowPng(windowId: number, windowScale = 1): Promise<Buffer> {
@@ -263,10 +254,6 @@ export class SimulatorBridge {
 
   sendKeyCode(keyCode: number, holdMs?: number): Promise<void> {
     return sendKeyCode(keyCode, holdMs);
-  }
-
-  triggerMenu(menuPath: string[]): Promise<{ ok: boolean; error?: string }> {
-    return triggerMenu(menuPath);
   }
 
   captureRawWindowPng(windowId: number): Promise<Buffer> {

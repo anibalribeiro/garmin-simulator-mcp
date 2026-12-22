@@ -4,7 +4,9 @@ import {
   listInstalledDevices,
   parseDeviceProfile,
 } from "../metadata/device-parser.js";
-import { getWindowInfo } from "../simulator/bridge.js";
+import { getWindowInfo, runBridgeCommand } from "../simulator/bridge.js";
+import { describeDialog, listDialogs, sleep, type Native } from "../simulator/dialogs.js";
+import { listMenu } from "../simulator/menu.js";
 import { processManager, type ActiveApp } from "../simulator/process-manager.js";
 import {
   captureAndFormatScreenshot,
@@ -14,6 +16,7 @@ import {
   setActiveDeviceId,
   type McpToolContent,
 } from "./shared.js";
+import { testingResult } from "./testing.js";
 import type { DeviceProfile } from "../types.js";
 
 export interface SimulatorStatusResult {
@@ -414,35 +417,44 @@ export async function handleRunApp(args: {
   }
 }
 
+export interface StopResult {
+  stopped: boolean;
+  launcherStopped: boolean;
+  /** True only when the launcher ended by itself, which it does once the app is gone. */
+  appClosed: boolean;
+  note?: string;
+}
+
+/**
+ * Closes the app on the watch, then its launcher. Ending only the launcher would leave
+ * the app running in the simulator.
+ */
+export async function stopApp(
+  manager: Pick<typeof processManager, "isBusy" | "stopActiveApp"> = processManager,
+  run: Native = runBridgeCommand
+): Promise<StopResult> {
+  const busy = manager.isBusy();
+  const killApp = (await listMenu(run).catch(() => [])).find((item) => item.path.join(">") === "File>Kill App" && item.enabled);
+  let appClosed = false;
+  if (killApp) {
+    await run(["menu", "--path", ...killApp.path]);
+    for (let waited = 0; busy && waited < 2000 && !(appClosed = !manager.isBusy()); waited += 50) await sleep(50);
+  }
+  await manager.stopActiveApp();
+  const result: StopResult = { stopped: busy, launcherStopped: busy, appClosed };
+  if (killApp && !appClosed) {
+    const dialogs = await listDialogs(run).catch(() => []);
+    result.note = busy
+      ? `The app may still be on the watch.${dialogs.length ? ` This dialog is open and may block the menu: ${dialogs.map(describeDialog).join("; ")}.` : ""}`
+      : "This server had started no app. File > Kill App was pressed, in case another one was running.";
+  }
+  return result;
+}
+
 /**
  * Tool handler: stop_app
  */
-export async function handleStopApp(): Promise<{
-  content: McpToolContent[];
-  isError?: boolean;
-}> {
-  try {
-    const result = await processManager.stopActiveApp();
-    return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(result, null, 2),
-        },
-      ],
-    };
-  } catch (err: any) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Failed to stop app: ${err?.message || err}`,
-        },
-      ],
-      isError: true,
-    };
-  }
-}
+export const handleStopApp = () => testingResult(() => stopApp());
 
 /**
  * Tool handler: run_unit_tests

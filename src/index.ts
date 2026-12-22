@@ -168,7 +168,7 @@ export function createServer(): McpServer {
 
   server.tool(
     "stop_app",
-    "Stop the currently running Garmin Monkey C app process in the simulator.",
+    "Close the running app on the watch (File > Kill App) and end its launcher or running unit tests.",
     {},
     async () => handleStopApp()
   );
@@ -476,7 +476,7 @@ export function createServer(): McpServer {
 
   server.tool(
     "trigger_menu_action",
-    "Trigger a macOS menu item in ConnectIQ.app via Accessibility (AXUIElement), such as simulation data or activity settings.",
+    "Press an item in the simulator's own menus and read the result back. Reports open dialogs. A full title always wins; part of a title works when only one item has it.",
     {
       menu_path: z
         .array(z.string())
@@ -500,7 +500,7 @@ export function createServer(): McpServer {
 
   server.tool(
     "set_glance_mode",
-    "Toggle or set the simulator Glance View mode (Settings > Glance View) for testing widget glance summaries.",
+    "Set or toggle whether apps launch as a glance (Settings > Glance Launch Mode).",
     {
       enabled: z
         .boolean()
@@ -523,11 +523,11 @@ export function createServer(): McpServer {
     async (args) => handleSetGlanceMode(args)
   );
 
-  server.tool("inspect_ui", "Read simulator Accessibility hierarchy, including menus and native dialogs. Paths are ephemeral: inspect before acting.",
+  server.tool("inspect_ui", "Read the simulator's windows, native dialogs and own menus. Paths are ephemeral: inspect before acting.",
     { depth: z.number().int().min(1).max(14).default(7) },
     async ({ depth }) => testingResult(() => inspectUI(depth)));
-  server.tool("act_on_ui", "Act on a freshly inspected native simulator element. set writes AXValue; AXPress activates controls.",
-    { path: z.array(z.number().int().nonnegative()).min(1), action: z.enum(["set", "select", "focus", "AXPress", "AXConfirm", "AXIncrement", "AXDecrement"]), value: z.string().optional() },
+  server.tool("act_on_ui", "Act on a freshly inspected native simulator element. set writes AXValue; AXPress activates controls; close leaves a dialog without applying it. The menus of macOS itself are refused.",
+    { path: z.array(z.number().int().nonnegative()).min(1), action: z.enum(["set", "select", "focus", "AXPress", "AXConfirm", "AXIncrement", "AXDecrement", "close"]), value: z.string().optional() },
     async (args) => testingResult(() => actOnUI(args.path, args.action, args.value)));
   server.tool("snapshot_app_files", "Back up only files matching explicit PRG basenames from simulator APPS. Does not stop the app; use an idle/stopped session.",
     { directory: z.string(), app_names: z.array(z.string()) },

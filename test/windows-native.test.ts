@@ -7,6 +7,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { helperCommand } from "../src/simulator/bridge.js";
+import { closeDialog, listDialogs } from "../src/simulator/dialogs.js";
+import { listMenu, pressMenu } from "../src/simulator/menu.js";
 import { NativeHelper } from "../src/simulator/native-helper.js";
 
 const exec = promisify(execFile);
@@ -112,6 +114,36 @@ async function run() {
     assert.ok(find((await bridge(["ui-tree", "4"])).tree, "Modify Object Store"));
     await stop(held);
     console.log("PASS closes owned storage editor and rejects unsuccessful cancellation");
+
+    const menus = await start(expected, "menus");
+    assert.deepEqual((await listMenu(bridge)).map((item) => [item.path.join(" > "), item.enabled, item.checked, item.hasSubmenu]), [
+      ["File", true, false, true], ["File > View Memory", true, false, false],
+      ["Settings", true, false, true], ["Settings > BLE", true, false, true],
+      ["Settings > BLE > Not Connected", true, true, false], ["Settings > BLE > Connected", true, false, false],
+      ["Settings > Do Not Disturb", true, false, false],
+      ["Simulation", true, false, true], ["Simulation > Complications", false, false, false],
+    ]);
+    const connected = await pressMenu(["Settings", "BLE", "Connected"], undefined, bridge);
+    assert.deepEqual([connected.item.path.at(-1), connected.verified, connected.item.checked], ["Connected", true, true]);
+    assert.equal((await pressMenu(["Settings", "Do Not Disturb"], { checked: true }, bridge)).item.checked, true);
+    console.log("PASS lists menus with their state and reads presses back");
+
+    const memory = await pressMenu(["File", "View Memory"], undefined, bridge);
+    assert.deepEqual(memory.dialogs.map(({ title, text }) => ({ title, text })), [{ title: "Active Memory", text: ["Peak Memory: 13.6kB"] }]);
+    assert.equal((await bridge(["window-info"])).title, before.title, "an extra window must not be taken for the watch");
+    await closeDialog(memory.dialogs[0], bridge);
+    assert.deepEqual(await listDialogs(bridge), []);
+    await stop(menus);
+    console.log("PASS reads and closes a separate window without mistaking it for the watch");
+
+    const warned = await start(expected, "warning");
+    const [warning] = await listDialogs(bridge);
+    assert.deepEqual([warning.title, warning.text], ["Warning", ["Luminance exceeds 10%"]]);
+    await closeDialog(warning, bridge);
+    assert.deepEqual(await listDialogs(bridge), []);
+    assert.match((await bridge(["ui-action", "0", "close"])).error, /terminate_simulator/);
+    await stop(warned);
+    console.log("PASS reads and closes a modal warning, and never closes the simulator itself");
 
     const closing = await start(expected);
     const ended = await bridge(["terminate"]);

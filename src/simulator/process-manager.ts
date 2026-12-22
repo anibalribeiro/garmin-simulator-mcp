@@ -69,6 +69,9 @@ export interface ActiveApp {
   crash?: string;
 }
 
+/** `killed` only says a signal was sent, not that the process ended. */
+const isRunning = (child: ChildProcess | null) => child !== null && child.exitCode === null && child.signalCode === null;
+
 const CRASH = /Encountered an app crash|Unhandled Exception/i;
 
 export class SimulatorProcessManager {
@@ -123,9 +126,12 @@ export class SimulatorProcessManager {
    * Returns whether an app process is currently active.
    */
   public isAppRunning(): boolean {
-    // `killed` only says a signal was sent, not that the process ended.
-    const child = this.activeProcess;
-    return child !== null && child.exitCode === null && child.signalCode === null;
+    return isRunning(this.activeProcess);
+  }
+
+  /** Whether an app or unit-test launcher is running. */
+  public isBusy(): boolean {
+    return isRunning(this.activeProcess) || isRunning(this.testProcess);
   }
 
   /**

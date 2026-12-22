@@ -89,6 +89,8 @@ test("what this watch lacks is left out when reading and refused when writing", 
   assert.ok(!("glance_mode" in settings) && !("sleep_mode" in settings));
   await assert.rejects(writeSettings({ glance_mode: true }, fake.run), /glance_mode: not available on this watch/);
   await assert.rejects(writeSettings({ sleep_mode: true }, fake.run), /sleep_mode: not available on this watch/);
+  fake.entries.push({ path: ["File", "Kill App"], enabled: false }, { path: ["File", "Quit"] });
+  await assert.rejects(writeSettings({ glance_mode: true }, fake.run), /glance_mode: not available while no app is running.*run_app/);
   const reported = JSON.parse(((await handleGetSettings(fake.run)).content[0] as { text: string }).text);
   assert.deepEqual(reported.unavailable, ["glance_mode", "sleep_mode"]);
 });
@@ -106,6 +108,16 @@ test("a warning that greys out the menu does not hide the value that was set", a
   const fake = simulator();
   fake.find("Settings", "Display Mode", "Always-On").onPress = () => { fake.dialogs = [warning("", "Simulation Warning!")]; fake.greyFor = Infinity; };
   assert.deepEqual((await writeSettings({ display_mode: "always_on" }, fake.run)).after, { display_mode: "always_on" });
+});
+
+test("a dialog setting that was applied but cannot be checked says exactly that", async () => {
+  const fake = simulator();
+  const keep = fake.onAction;
+  fake.onAction = (node, action, value) => {
+    keep(node, action, value);
+    if (action === "AXPress" && node.AXTitle === "OK") { fake.dialogs.push(warning("", "Simulation Warning!", 1)); fake.greyFor = Infinity; }
+  };
+  await assert.rejects(writeSettings({ battery_percent: 20 }, fake.run), /battery_percent: OK was pressed.*could not be checked.*Simulation Warning!/s);
 });
 
 test("an unknown language lists the codes there are", async () => {

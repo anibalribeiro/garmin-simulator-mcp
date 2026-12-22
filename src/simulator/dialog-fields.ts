@@ -104,15 +104,23 @@ export function findControls(window: UiNode, label: string): UiNode[] {
   return findField(window, label).controls;
 }
 
+const isDate = (value: FieldValue) => !Number.isNaN(Date.parse(String(value)));
+/** The native code speaks UTC; people and the simulator's dialogs use local time. */
+const localTime = (value: FieldValue) => {
+  const date = new Date(String(value));
+  return isDate(value) ? new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 19) : value;
+};
+
 function valueOf(node: UiNode): FieldValue {
   const value = node.AXValue ?? "";
+  if (controlKind(node) === "date") return localTime(value);
   if (controlKind(node) === "checkbox") return Number(value) === 1;
   return controlKind(node) === "text" && /^-?\d+(\.\d+)?$/.test(String(value)) ? Number(value) : value;
 }
 
 function readField({ controls }: Field): FieldValue {
   const all = [...new Set(controls.map(valueOf))];
-  return all.length === 1 ? all[0] : controls.map((node) => node.AXValue ?? "").join(", ");
+  return all.length === 1 ? all[0] : controls.map((node) => controlKind(node) === "date" ? valueOf(node) : node.AXValue ?? "").join(", ");
 }
 
 /** What every labelled field shows. */
@@ -126,8 +134,10 @@ const isoTime = (value: FieldValue) => new Date(String(value)).toISOString().rep
 function share({ label, controls }: Field, value: FieldValue): FieldValue[] {
   const kind = controlKind(controls[0]);
   if (kind === "date") {
-    if (Number.isNaN(Date.parse(String(value)))) throw new Error(`"${label}" is a date: use the form 2026-03-04T05:06:00.`);
-    return controls.map(() => isoTime(value));
+    if (!isDate(value)) throw new Error(`"${label}" is a date: use the form 2026-03-04T05:06:00.`);
+    // JavaScript takes a date without a time for midnight in London, which is the day before in America.
+    const local = /^\d{4}-\d{2}-\d{2}$/.test(String(value).trim()) ? `${String(value).trim()}T00:00:00` : value;
+    return controls.map(() => isoTime(local));
   }
   if (kind === "checkbox") {
     if (typeof value !== "boolean") throw new Error(`"${label}" is a tick box: use true or false.`);

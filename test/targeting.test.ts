@@ -9,6 +9,7 @@ import { createServer } from "../src/index.js";
 import { parseDeviceProfile } from "../src/metadata/device-parser.js";
 import { processManager, SimulatorProcessManager } from "../src/simulator/process-manager.js";
 import { handleBuildApp, handleRunApp, handleRunUnitTests, handleSetActiveDevice } from "../src/tools/lifecycle.js";
+import { handlePressButtonSequence } from "../src/tools/navigation.js";
 import { deviceFromWindowTitle, getActiveDeviceId, setActiveDeviceId, toWatchPoint } from "../src/tools/shared.js";
 import { restoreAppFiles, snapshotAppFiles } from "../src/tools/testing.js";
 import sharp from "sharp";
@@ -169,4 +170,10 @@ test("every wait, hold and timeout has a limit", async () => {
   for (const tool of (await client.listTools()).tools) visit(tool.name, tool.inputSchema);
   assert.ok(checked >= 13, `only ${checked} limits found`);
   await client.close();
+});
+
+test("a stopped button sequence presses nothing more", async () => {
+  const result = await handlePressButtonSequence({ steps: [{ button: "no such button" }], capture_after: false }, () => "stop_app was called.");
+  assert.equal(result.isError, true);
+  assert.match((result.content[0] as { text: string }).text, /Stopped before step 1 of 1: stop_app was called\./);
 });

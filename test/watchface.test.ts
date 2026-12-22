@@ -85,6 +85,20 @@ test("without heat map figures nothing is claimed", async () => {
   assert.equal(report.restored, true);
 });
 
+test("before any app has run, nothing is said about the watch", async () => {
+  const fake = new FakeSimulator([{ path: ["File", "Kill App"], enabled: false }, { path: ["File", "Quit"] }, mode("High Power", false, false), mode("Always-On", false, false)]);
+  const { result, text } = await check(fake);
+  assert.equal(result.isError, true);
+  assert.match(text, /No app is running.*run_app/);
+});
+
+test("a simulator with no app running is no pass", async () => {
+  // As the real simulator shows it: no burn-in, and no luminance figure.
+  const { report } = await check(simulator({ heatMap: "Power Mode: OFF\nScreen Protection: ON\nBurn-in State: NO\n" }));
+  assert.equal("passed" in report, false);
+  assert.match(report.reason, /luminance.*run_app/s);
+});
+
 test("a failure half-way still puts the display mode back", async () => {
   const fake = simulator();
   const broken = async (args: string[]) => {

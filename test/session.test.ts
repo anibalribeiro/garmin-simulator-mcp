@@ -13,7 +13,7 @@ import { createServer } from "../src/index.js";
 import { ActionQueue } from "../src/simulator/action-queue.js";
 import { SimulatorProcessManager } from "../src/simulator/process-manager.js";
 import { SessionLock, type LockInfo } from "../src/simulator/session-lock.js";
-import { defineTool, textResult, type ToolMode } from "../src/tools/define.js";
+import { defineTool, TAKEN_OVER, textResult, type Stopped, type ToolMode } from "../src/tools/define.js";
 import { stopApp } from "../src/tools/lifecycle.js";
 import type { GarminSdkPaths } from "../src/types.js";
 
@@ -174,6 +174,63 @@ test("stop_app interrupts run_unit_tests, while other simulator tools wait", asy
   await tap;
   assert.deepEqual(order, ["tests ended", "tapped"]);
   assert.ok(Date.now() - started < 8000);
+});
+
+/** A tool that works until it is told to stop, and one that stops it. */
+async function longWork(lock = new SessionLock({ file })) {
+  const server = new McpServer({ name: "test", version: "1" });
+  const session = { lock, queue: new ActionQueue() };
+  const seen: string[] = [];
+  let begin = () => {};
+  const begun = new Promise<void>((resolve) => { begin = resolve; });
+  const work = async (_args: object, stopped: Stopped) => {
+    begin();
+    for (let i = 0; i < 100 && !stopped(); i++) await sleep(20);
+    seen.push(stopped() ?? "finished");
+    return textResult(seen.at(-1)!);
+  };
+  defineTool(server, session, { name: "long", description: "", schema: {}, mode: "simulator" }, work);
+  defineTool(server, session, { name: "watch", description: "", schema: {}, mode: "read" }, work);
+  defineTool(server, session, { name: "quick", description: "", schema: {}, mode: "simulator" }, async (_args, stopped) => textResult(stopped() ?? "free"));
+  defineTool(server, session, { name: "stop_app", description: "", schema: {}, mode: "interrupt" }, async () => textResult("ok"));
+  return { ...await connect(server), begun, seen };
+}
+
+test("stop_app tells the running tool to end, and only that one", async () => {
+  const { call, begun } = await longWork();
+  const running = call("long");
+  await begun;
+  await call("stop_app");
+  assert.equal((await running).text, "stop_app was called.");
+  assert.equal((await call("quick")).text, "free");
+});
+
+test("a tool whose session lost the simulator is told", async () => {
+  const { call, begun } = await longWork();
+  const running = call("long");
+  await begun;
+  await heldBy(other.pid!);
+  assert.equal((await running).text, TAKEN_OVER);
+});
+
+test("a cancelled call ends, and one still waiting never starts", async () => {
+  const { client, call, begun, seen } = await longWork();
+  const cancel = new AbortController();
+  const running = client.callTool({ name: "long", arguments: {} }, undefined, { signal: cancel.signal }).catch(() => {});
+  const waiting = client.callTool({ name: "long", arguments: {} }, undefined, { signal: cancel.signal }).catch(() => {});
+  await begun;
+  cancel.abort();
+  await Promise.all([running, waiting]);
+  assert.equal((await call("quick")).text, "free");
+  assert.deepEqual(seen, ["The client cancelled the call."]);
+
+  const watching = new AbortController();
+  const read = client.callTool({ name: "watch", arguments: {} }, undefined, { signal: watching.signal }).catch(() => {});
+  await sleep(60);
+  watching.abort();
+  await read;
+  await sleep(60);
+  assert.equal(seen.length, 2, "reading tools are told too");
 });
 
 test("every tool declares whether it only reads", async () => {

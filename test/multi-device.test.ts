@@ -126,6 +126,28 @@ test("steps run on each watch, with its name in baseline paths, and a failed ste
   assert.deepEqual(results.map(({ passed, error }) => [passed, error]), [[true, undefined], [false, "Step 1 (compare_screenshot): Differs"]]);
 });
 
+test("what a passing step has to add shows in the result, not only in the report", async () => {
+  const { deps } = await fakes({ scenario: async () => ({ name: "", passed: true, durationMs: 1, reportPath: "r",
+    steps: [{ index: 1, action: "check_always_on", passed: true, durationMs: 1, note: "No always-on here." }] }) });
+  const { results } = await testOnDevices({ ...input("a"), steps: [{ action: "check_always_on" }] }, deps);
+  assert.deepEqual([results[0].passed, results[0].note], [true, "Step 1 (check_always_on): No always-on here."]);
+});
+
+test("a stopped run tests no further watch and says so for each", async () => {
+  let reason: string | undefined;
+  const { deps, diary } = await fakes({ stopped: () => reason });
+  const { build, capture } = deps;
+  deps.build = async (deviceId, prg) => { const built = await build(deviceId, prg); while (!["a", "b"].includes(deviceId) && !reason) await sleep(5); return built; };
+  deps.capture = async (deviceId) => { if (deviceId === "b") reason = "stop_app was called."; return capture(deviceId); };
+  const { passed, results } = await testOnDevices(input("a", "b", "c", "d", "e"), deps);
+  assert.equal(passed, false);
+  assert.deepEqual(diary.filter((line) => line.startsWith("run")), ["run a", "run b"]);
+  assert.ok(!diary.includes("build e"), "a stopped run starts no more builds");
+  const stopped = "stop_app was called.";
+  assert.deepEqual(results.map((result) => [result.passed, result.error]), [[true, undefined], [false, `Stopped: ${stopped}`],
+    ...["c", "d", "e"].map(() => [false, `Not tested: ${stopped}`])]);
+});
+
 test("the watch that was active before is active again", async () => {
   setActiveDeviceId("testsquare");
   await testOnDevices(input("testround"), (await fakes()).deps);

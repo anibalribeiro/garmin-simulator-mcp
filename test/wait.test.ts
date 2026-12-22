@@ -67,3 +67,15 @@ test("a simulator that is not running is reported, not waited for", async () => 
   assert.equal(result.isError, true);
   assert.match((result.content[0] as { text: string }).text, /not running/);
 });
+
+test("a cancelled wait ends early", async () => {
+  const started = performance.now();
+  const stopped = () => performance.now() - started > 100 ? "The client cancelled the call." : undefined;
+  const moving = watch((ms) => Math.floor(ms) % 250);
+  for (const [args, open] of [[{ for: "log", text: "x" }, still], [{ for: "screen_change" }, still], [{ for: "screen_stable" }, moving]] as const) {
+    const result = await handleWaitFor({ ...args, timeout_ms: 20_000 }, { log: new LogBuffer(10), open, stopped });
+    assert.equal(result.isError, true);
+    assert.match((result.content[0] as { text: string }).text, /Stopped: The client cancelled/);
+  }
+  assert.ok(performance.now() - started < 3000);
+});

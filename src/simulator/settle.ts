@@ -4,6 +4,8 @@ export interface SettleOptions {
   maxMs?: number;
   /** How long the picture must stay the same. */
   quietMs?: number;
+  /** Ends the wait early once it gives a reason. */
+  stopped?: () => string | undefined;
 }
 
 export interface Settled {
@@ -17,7 +19,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** Waits until the picture stops changing, or for `maxMs` if it never does. */
 export async function waitForSettledScreen(
   capture: () => Promise<Buffer>,
-  { minMs = 120, maxMs = 900, quietMs = 150 }: SettleOptions = {}
+  { minMs = 120, maxMs = 900, quietMs = 150, stopped }: SettleOptions = {}
 ): Promise<Settled> {
   const started = performance.now();
   const elapsed = () => performance.now() - started;
@@ -26,7 +28,7 @@ export async function waitForSettledScreen(
   let unchangedSince = elapsed();
   for (;;) {
     const settled = elapsed() - unchangedSince >= quietMs;
-    if (settled || elapsed() >= maxMs) return { settled, waitedMs: Math.round(elapsed()), frame };
+    if (settled || elapsed() >= maxMs || stopped?.()) return { settled, waitedMs: Math.round(elapsed()), frame };
     await sleep(30);
     const next = await capture();
     if (!next.equals(frame)) unchangedSince = elapsed();

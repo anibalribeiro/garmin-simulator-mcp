@@ -16,7 +16,7 @@ import {
   toWatchPoint,
   watchPointToScreenPoint,
 } from "./shared.js";
-import type { ToolResult } from "./define.js";
+import type { Stopped, ToolResult } from "./define.js";
 import type { DeviceKeyMapping, DeviceProfile, Point } from "../types.js";
 
 /**
@@ -164,13 +164,14 @@ export function handlePressButtonSequence(args: {
   steps: Array<{ button: string; hold?: boolean; hold_ms?: number; wait_ms?: number }>;
   device_id?: string;
   capture_after?: boolean;
-}): Promise<ToolResult> {
+}, stopped: Stopped = () => undefined): Promise<ToolResult> {
   return actThenCapture(args, async () => {
     if (!args.steps?.length) throw new Error("press_button_sequence requires at least one step.");
     const lines: string[] = [];
     let note = "";
     for (const [i, step] of args.steps.entries()) {
       if (i > 0) await new Promise((resolve) => setTimeout(resolve, args.steps[i - 1].wait_ms ?? 300));
+      if (stopped()) throw new Error([`Stopped before step ${i + 1} of ${args.steps.length}: ${stopped()}`, ...lines].join("\n"));
       const result = await performButtonPress({ ...step, device_id: args.device_id }).catch((error: Error) => {
         // Say how far it got: the steps before this one did happen.
         throw new Error([`step ${i + 1} of ${args.steps.length}: ${error.message}`, ...lines].join("\n"));

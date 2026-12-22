@@ -6,7 +6,7 @@ import { parseDeviceProfile } from "../metadata/device-parser.js";
 import { parseDiagnostics, type Diagnostic } from "../simulator/diagnostics.js";
 import { processManager } from "../simulator/process-manager.js";
 import { waitForSettledScreen } from "../simulator/settle.js";
-import { textResult, type ToolResult } from "./define.js";
+import { TAKEN_OVER, textResult, type Stopped, type ToolResult } from "./define.js";
 import { handleRunApp, stopApp } from "./lifecycle.js";
 import { checkSteps, createArtifactDir, runScenario, type ScenarioReport, type ScenarioStep, type StepTool } from "./scenario.js";
 import { getActiveDeviceId, openWatch, pngFromPixels, setActiveDeviceId } from "./shared.js";
@@ -47,6 +47,7 @@ export interface DeviceDeps {
   capture(deviceId: string): Promise<Buffer>;
   memory(): Promise<MemoryUse>;
   crash(): string | undefined;
+  stopped?: Stopped;
 }
 
 const BUILDS_AT_ONCE = 2;
@@ -61,6 +62,7 @@ const forDevice = (steps: ScenarioStep[], deviceId: string) => steps.map((step) 
 
 /** Builds a project for several watches, runs it on each, and puts their screens side by side. */
 export async function testOnDevices(input: DevicesInput, deps: DeviceDeps): Promise<{ passed: boolean; results: DeviceResult[]; contactSheetPath: string }> {
+  const stopped = deps.stopped ?? (() => undefined);
   const deviceIds = [...new Set(input.device_ids)];
   deviceIds.forEach((deviceId) => deps.check(deviceId));
 
@@ -68,7 +70,7 @@ export async function testOnDevices(input: DevicesInput, deps: DeviceDeps): Prom
   const free = Array.from({ length: BUILDS_AT_ONCE }, () => Promise.resolve<unknown>(undefined));
   const builds = deviceIds.map((deviceId, i) => {
     const prgPath = path.join(deps.directory, deviceId, "app.prg");
-    const build = free[i % BUILDS_AT_ONCE].then(() => deps.build(deviceId, prgPath)).catch((error) => ({ success: false, output: messageOf(error) }));
+    const build = free[i % BUILDS_AT_ONCE].then(() => stopped() ? { success: false, output: "" } : deps.build(deviceId, prgPath)).catch((error) => ({ success: false, output: messageOf(error) }));
     free[i % BUILDS_AT_ONCE] = build;
     return { deviceId, prgPath, build };
   });
@@ -80,6 +82,11 @@ export async function testOnDevices(input: DevicesInput, deps: DeviceDeps): Prom
       const result: DeviceResult = { deviceId, built: false, launched: false, passed: false };
       results.push(result);
       const { success, output } = await build;
+      const reason = stopped();
+      if (reason) {
+        result.error = `Not tested: ${reason}`;
+        continue;
+      }
       if (!success) {
         result.diagnostics = parseDiagnostics(output).filter(({ severity }) => severity === "error");
         if (!result.diagnostics.length) result.error = output.trim().slice(-2000) || "The build failed without a message.";
@@ -97,6 +104,8 @@ export async function testOnDevices(input: DevicesInput, deps: DeviceDeps): Prom
             result.reportPath = report.reportPath;
             const failed = report.steps.find((step) => !step.passed);
             if (failed) result.error = `Step ${failed.index} (${failed.action}): ${failed.error}`;
+            const notes = report.steps.filter((step) => step.note).map((step) => `Step ${step.index} (${step.action}): ${step.note}`);
+            result.note = [note, ...notes].filter(Boolean).join(" ") || undefined;
           }
           const screenshotPath = path.join(folder, "screen.png");
           await fs.writeFile(screenshotPath, await deps.capture(deviceId));
@@ -107,6 +116,8 @@ export async function testOnDevices(input: DevicesInput, deps: DeviceDeps): Prom
       } catch (error) {
         result.error ??= messageOf(error);
       }
+      // What was seen while it was being stopped proves nothing.
+      if (stopped()) result.error ??= `Stopped: ${stopped()}`;
       result.crash = deps.crash();
       result.passed = result.launched && !result.crash && !result.error;
     }
@@ -148,7 +159,9 @@ async function contactSheet(results: DeviceResult[]): Promise<Buffer> {
 /** Tool handler: test_on_devices */
 export async function handleTestOnDevices(
   args: DevicesInput,
-  { tools, root, simulatorRunning = () => processManager.isSimulatorPortOpen() }: { tools: Map<string, StepTool>; root?: string; simulatorRunning?: () => Promise<boolean> }
+  { tools, root, stopped = () => undefined, simulatorRunning = () => processManager.isSimulatorPortOpen() }: {
+    tools: Map<string, StepTool>; root?: string; stopped?: Stopped; simulatorRunning?: () => Promise<boolean>;
+  }
 ): Promise<ToolResult> {
   try {
     const projectDir = path.resolve(args.project_dir);
@@ -159,7 +172,7 @@ export async function handleTestOnDevices(
     const execute = async (action: string, input: object) => {
       const tool = tools.get(action);
       if (!tool) throw new Error(`${action} is not available.`);
-      return tool.handler(input);
+      return tool.handler(input, stopped);
     };
     const jsonOf = (result: ToolResult) => {
       const text = (result.content[0] as { text: string }).text;
@@ -182,7 +195,7 @@ export async function handleTestOnDevices(
         const { launched, note, fatalError, initialLogs } = jsonOf(await handleRunApp({ prg_path: prgPath, device_id: deviceId, capture_after: false }));
         return { launched, note, error: launched ? undefined : fatalError ?? (initialLogs.at(-1) || "The app did not start.") };
       },
-      scenario: (list, folder) => runScenario({ name: path.basename(folder), steps: list }, { directory: folder, logs: processManager.appLogs, execute }),
+      scenario: (list, folder) => runScenario({ name: path.basename(folder), steps: list }, { directory: folder, logs: processManager.appLogs, execute, stopped }),
       capture: async (deviceId) => {
         const watch = await openWatch(deviceId);
         if (watch.deviceId !== deviceId) throw new Error(`The simulator shows ${watch.deviceId}, not ${deviceId}.`);
@@ -190,8 +203,11 @@ export async function handleTestOnDevices(
       },
       memory: async () => jsonOf(await handleMemoryUsage()),
       crash: () => processManager.crash,
+      stopped,
     });
-    await stopApp();
+    // Closing the app would now close the other session's.
+    if (stopped() === TAKEN_OVER) await processManager.stopActiveApp();
+    else await stopApp();
     const result = textResult(JSON.stringify(summary), !summary.passed);
     result.content.push({ type: "image", data: await fs.readFile(summary.contactSheetPath, "base64"), mimeType: "image/png" });
     return result;

@@ -148,6 +148,15 @@ try {
     return `${report.luminancePercent}%`;
   });
 
+  await check("input behind a warning is refused", async () => {
+    if (!before!.display_mode) throw new Skip("no display modes, so no warning to raise");
+    await call("trigger_menu_action", { menu_path: ["Settings", "Display Mode", "Always-On"], capture_after: false }, true);
+    for (const [tool, args] of [["tap_screen", { x: 100, y: 100 }], ["press_button", { button: "select" }], ["send_key", { key: "enter" }]] as const) {
+      const { failed, text } = await call(tool, { ...args, capture_after: false }, true);
+      assert.ok(failed && /Warning.*no input was sent/s.test(text), `${tool}: ${text}`);
+    }
+  });
+
   await check("a menu press blocked by a dialog says so", async () => {
     if (!before!.display_mode) throw new Skip("no display modes, so no warning to raise");
     await call("trigger_menu_action", { menu_path: ["Settings", "Display Mode", "Always-On"], capture_after: false }, true);

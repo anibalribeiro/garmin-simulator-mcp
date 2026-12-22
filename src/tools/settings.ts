@@ -52,7 +52,10 @@ export async function handleEditDialog(args: {
     const result = await editDialog(args.menu_path, args.fields, args.button, run);
     if (result.pressed !== "OK") return textResult(JSON.stringify(result));
     // The simulator quietly limits some values when it takes them, so look again.
-    const kept = await readDialog(args.menu_path, run);
+    const kept = await readDialog(args.menu_path, run).catch((error: Error) => error);
+    if (kept instanceof Error) {
+      return textResult(JSON.stringify({ ...result, note: `OK was pressed, but what the simulator kept could not be checked: ${kept.message}` }));
+    }
     const differs = Object.keys(result.after).filter((label) => result.after[label] !== result.before[label] && kept[label] !== result.after[label]);
     const note = differs.map((label) => `"${label}" is ${kept[label]}, not ${result.after[label]}`).join("; ");
     return textResult(JSON.stringify({ ...result, after: kept, note: note ? `When opened again, ${note}.` : undefined }));

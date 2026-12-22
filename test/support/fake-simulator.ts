@@ -12,6 +12,8 @@ export class FakeSimulator {
   ignorePresses = 0;
   /** How many more times the menu is listed with every item greyed out, as macOS does during and just after a warning. */
   greyFor = 0;
+  /** The menus greyed out then; all of them unless named. macOS brings them back one at a time. */
+  greyMenus?: string[];
   /** While true, presses do nothing, as when a modal dialog is open. */
   blocked = false;
   onAction: (node: UiNode, action: string, value?: string) => void = () => {};
@@ -30,7 +32,7 @@ export class FakeSimulator {
         const path = entry.path.slice(0, length);
         items.set(path.join(">"), { path, enabled: true, checked: false, hasSubmenu: true });
       }
-      items.set(entry.path.join(">"), { path: entry.path, enabled: !grey && (entry.enabled ?? true), checked: entry.checked ?? false, hasSubmenu: false });
+      items.set(entry.path.join(">"), { path: entry.path, enabled: !(grey && (this.greyMenus?.includes(entry.path[0]) ?? true)) && (entry.enabled ?? true), checked: entry.checked ?? false, hasSubmenu: false });
     }
     return [...items.values()];
   }

@@ -134,8 +134,8 @@ async function run() {
     await closeDialog(shown, bridge);
     const edited = await editDialog(["Settings", "Set Battery Status"], wanted, undefined, bridge)
       .catch((error: Error) => { throw new Error(`${error.message}\n${JSON.stringify(shown.node)}`); });
-    assert.deepEqual(edited.before, { "Battery Percentage": 50, "Battery Charging": false, "Event Type": "Temporal Event", Date: new Date("2020-01-31T10:00:00").toISOString().replace(".000", "") });
-    assert.deepEqual(edited.after, { ...wanted, Date: new Date(wanted.Date).toISOString().replace(".000", "") });
+    assert.deepEqual(edited.before, { "Battery Percentage": 50, "Battery Charging": false, "Event Type": "Temporal Event", Date: "2020-01-31T10:00:00" });
+    assert.deepEqual(edited.after, wanted);
     const [received] = await listDialogs(bridge);
     assert.deepEqual(received.text, ["42.5 True Sleep Event 2026-03-04 05:06:07"], "the program must receive the values, not just show them");
     await closeDialog(received, bridge);

@@ -74,7 +74,7 @@ export interface ActiveApp {
 /** `killed` only says a signal was sent, not that the process ended. */
 const isRunning = (child: ChildProcess | null) => child !== null && child.exitCode === null && child.signalCode === null;
 
-const CRASH = /Encountered an app crash|Unhandled Exception/i;
+export const CRASH = /Encountered an app crash|Unhandled Exception/i;
 
 export class SimulatorProcessManager {
   /** What the app and its launcher print. */

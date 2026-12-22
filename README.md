@@ -67,7 +67,7 @@ The server exposes 35 tools over stdio. Optional parameters are marked with `?`.
 | `set_active_device` | `device_id: string` | Sets the active device ID (e.g. `fenix847mm`, `venu3`, `fr965`) for subsequent simulator commands, button presses, and screenshot cropping. |
 | `build_app` | `project_dir: string`, `device_id?: string`, `jungle_file?: string`, `developer_key_path?: string`, `output_prg_path?: string`, `unit_test?: boolean`, `extra_args?: string[]` | Compiles a project with `monkeyc`. Returns errors and warnings as file, line, column and message. `unit_test` builds for `run_unit_tests`. |
 | `run_app` | `prg_path: string`, `device_id?: string`, `wait_ms?: number`, `capture_after?: boolean` | Closes the running app, runs a `.prg` with `monkeydo`, waits until it shows (up to 10 seconds, or exactly `wait_ms`), and returns a screenshot. |
-| `stop_app` | _none_ | Closes the app on the watch (`File > Kill App`) and ends its launcher. `appClosed` says whether the app is known to have closed. |
+| `stop_app` | _none_ | Closes the app on the watch (`File > Kill App`) and ends its launcher. `appClosed` says whether the app is known to have closed. Also ends a running scenario, `test_on_devices` or button sequence after its current step. |
 | `run_unit_tests` | `prg_path: string`, `device_id?: string`, `test_name?: string`, `timeout_ms?: number` | Runs a compiled test `.prg` using `monkeydo -t` and returns raw output, parsed summary, exit status, signal, and timeout state (default timeout 30000ms). |
 | `terminate_simulator` | `force?: boolean` | Closes the simulator without deleting stored data. Reserve `force: true` for an unresponsive simulator. |
 | `test_on_devices` | `project_dir: string`, `device_ids: string[]`, `steps?: Step[]`, `jungle_file?: string`, `developer_key_path?: string` | Builds a project for up to 20 watches, runs it on each, and reports builds, crashes, memory and a contact sheet of all screens. `steps` run on every watch, as in `run_test_scenario`. |
@@ -99,10 +99,10 @@ The server exposes 35 tools over stdio. Optional parameters are marked with `?`.
 | :--- | :--- | :--- |
 | `get_simulator_settings` | _none_ | Reads the [settings](#simulator-settings) below, and lists those the watch lacks. |
 | `set_simulator_settings` | `changes: object` | Changes settings and checks each one. Returns the values before and after. |
-| `check_always_on` | `observe_ms?: number`, `device_id?: string` | Switches to always-on mode, reads the simulator's burn-in warning and heat map, takes a screenshot, and puts the display mode back. Answers `supported: false` on watches without that mode. |
+| `check_always_on` | `observe_ms?: number`, `device_id?: string` | Switches to always-on mode, reads the simulator's burn-in warning and heat map, takes a screenshot, and puts the display mode back. Answers `supported: false` on watches without that mode. Needs a running app. |
 | `get_memory_usage` | _none_ | Current and peak memory, the limit, and object counts. |
 | `run_test_scenario` | `name: string`, `steps: Step[]`, `timeout_ms?: number` | Runs [steps](#test-scenarios) until one fails. Saves a report, the app's log and pictures. |
-| `edit_simulator_dialog` | `menu_path: string[]`, `fields: object`, `button?: string` | Fills any simulator dialog by its visible labels, such as weather, position, user profile or activity data, and reports what the simulator kept. |
+| `edit_simulator_dialog` | `menu_path: string[]`, `fields: object`, `button?: string` | Fills any simulator dialog by its visible labels, such as weather, position, user profile or activity data, and reports what the simulator kept. Dates are in local time; a date without a time means midnight. |
 | `trigger_background_event` | `event: string`, `app?: string` | Sends a background event, such as `Temporal Event` or `Sleep Event`. |
 
 #### Simulator settings
@@ -139,6 +139,9 @@ A step is an object with an `action` and that action's arguments:
 }
 ```
 
+- A `wait_for` step also counts what the last action already caused, even with screenshots in between.
+- A crash fails the scenario at the step where it shows, with or without `assert_no_errors`.
+
 In `test_on_devices`, `{device}` in `baseline_path` becomes the device ID, so each watch has its own baseline.
 
 ### 5. Environment & Menus
@@ -161,6 +164,8 @@ In `test_on_devices`, `{device}` in `baseline_path` becomes the device ID, so ea
 ## Execution & Storage Safety
 
 - **One session at a time:** the first session that drives the simulator holds it, and others are refused until it closes or has been idle for five minutes. Tools that only read always work. `launch_simulator` with `take_over: true` takes it over.
+- **Stopping long work:** scenarios, `test_on_devices`, `wait_for` and button sequences end after their current step when `stop_app` or `terminate_simulator` is called, when another session takes over, or when the client cancels or times out. What was done until then is reported.
+- **Input only reaches the watch:** taps, buttons and keys are refused while a simulator dialog would get them. Answer the dialog with `inspect_ui` and `act_on_ui`.
 - **Device selection:** `set_active_device` sets the default device; it does not switch the running simulator. Input and screenshots always use the watch on screen, and say so when it is another one.
 - **Startup evidence:** `startupConfirmed: true` means the app was seen on screen. `launched: true` alone means only that its launcher is still running without an error.
 - **Stopping:** `appClosed: false` means the app may still be on the watch. Neither result proves that background writes have stopped. To shut down the simulator, use `terminate_simulator`, verify stopped status with `simulator_status`, and relaunch separately when needed.

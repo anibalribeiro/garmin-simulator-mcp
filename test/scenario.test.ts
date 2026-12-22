@@ -20,11 +20,11 @@ after(() => fs.rm(root, { recursive: true, force: true }));
 const image = (value: string): ToolResult => ({ content: [{ type: "text", text: "Shown." }, { type: "image", data: Buffer.from(value).toString("base64"), mimeType: "image/png" }] });
 
 /** Runs steps against a fake simulator that answers from `answers`, by action. */
-async function run(steps: ScenarioStep[], answers: Record<string, (args: any) => ToolResult | Promise<ToolResult>> = {}, { logs = new LogBuffer(100), timeout_ms = undefined as number | undefined } = {}) {
+async function run(steps: ScenarioStep[], answers: Record<string, (args: any) => ToolResult | Promise<ToolResult>> = {}, { logs = new LogBuffer(100), timeout_ms = undefined as number | undefined, stopped = (): string | undefined => undefined } = {}) {
   const calls: Array<{ action: string; args: any }> = [];
   const directory = await fs.mkdtemp(path.join(root, "run-"));
   const report = await runScenario({ name: "demo", steps, timeout_ms }, {
-    directory, logs,
+    directory, logs, stopped,
     execute: async (action, args) => {
       calls.push({ action, args });
       if (answers[action]) return answers[action](args);
@@ -78,6 +78,44 @@ test("wait_for takes lines the step before it already logged", async () => {
   const { calls } = await run([{ action: "tap_screen", x: 1, y: 1 }, { action: "wait_for", for: "log", text: "a" }, { action: "wait_for", for: "log", text: "b", after: 0 }],
     { tap_screen: () => { logs.add("stdout", "a"); return textResult("ok"); } }, { logs });
   assert.deepEqual([calls[1].args.after, calls[2].args.after], [1, 0]);
+});
+
+test("steps that only look do not hide what the action before them logged", async () => {
+  const logs = new LogBuffer(100);
+  logs.add("stdout", "old");
+  const { calls } = await run([{ action: "tap_screen", x: 1, y: 1 }, { action: "get_screenshot" }, { action: "compare_screenshot", baseline_path: "b.png" }, { action: "wait_for", for: "log", text: "saved" }],
+    { tap_screen: () => { logs.add("stdout", "saved"); return textResult("ok"); } }, { logs });
+  assert.equal(calls.at(-1)!.args.after, 1);
+});
+
+test("wait_for screen_change sees a change the action before it made", async () => {
+  let shown = "before";
+  const tap = { tap_screen: () => { shown = "after"; return textResult("ok"); }, get_screenshot: () => image(shown), wait_for: () => textResult('{"matched":false}', true) };
+  const steps: ScenarioStep[] = [{ action: "tap_screen", x: 1, y: 1 }, { action: "wait_for", for: "screen_change" }];
+  const changed = await run(steps, tap);
+  assert.equal(changed.report.passed, true);
+  assert.equal(await fs.readFile(changed.report.steps[1].screenshot!, "utf8"), "after");
+  assert.equal((await run([...steps, { action: "wait_for", for: "screen_change" }], { ...tap, tap_screen: () => { shown += "!"; return textResult("ok"); } })).report.failedStep, 3, "one change counts once");
+  assert.equal((await run(steps, { ...tap, tap_screen: () => textResult("ok") })).report.failedStep, 2, "no change is still a failure");
+});
+
+test("a crash fails the scenario at the step that caused it", async () => {
+  const logs = new LogBuffer(100);
+  logs.add("stdout", "Encountered an app crash.");
+  const { report } = await run([{ action: "tap_screen", x: 1, y: 1 }, { action: "press_button", button: "up" }, { action: "tap_screen", x: 1, y: 1 }],
+    { press_button: () => { logs.add("stdout", "Error: Symbol Not Found Error\nEncountered an app crash."); return textResult("ok"); } }, { logs });
+  assert.deepEqual([report.passed, report.failedStep], [false, 2]);
+  assert.match(report.steps[1].error!, /crashed.*Symbol Not Found/);
+});
+
+test("a stopped scenario does nothing more and says who stopped it", async () => {
+  let reason: string | undefined;
+  const { report, actions } = await run([{ action: "tap_screen", x: 1, y: 1 }, { action: "tap_screen", x: 1, y: 1 }], { tap_screen: () => { reason = "stop_app was called."; return textResult("ok"); } }, { stopped: () => reason });
+  assert.deepEqual([report.passed, report.failedStep, report.steps[1].error, actions], [false, 2, "Stopped: stop_app was called.", ["tap_screen"]]);
+  const started = Date.now();
+  const waiting = await run([{ action: "wait", ms: 20_000 }], {}, { stopped: () => Date.now() - started > 150 ? "The client cancelled the call." : undefined });
+  assert.ok(Date.now() - started < 3000);
+  assert.equal(waiting.report.steps[0].error, "Stopped: The client cancelled the call.");
 });
 
 test("assert_no_errors fails on a crash, and when lines were lost", async () => {

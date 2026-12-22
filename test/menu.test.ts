@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { listMenu, pressMenu, resolveMenuItem } from "../src/simulator/menu.js";
+import { listMenu, pressMenu, resolveMenuItem, usableMenu } from "../src/simulator/menu.js";
 import { FakeSimulator, REAL_MENU, warning } from "./support/fake-simulator.js";
 
 const simulator = () => new FakeSimulator(REAL_MENU.map((entry) => ({ ...entry })));
@@ -97,4 +97,11 @@ test("a menu greyed out by an open dialog names that dialog and presses nothing"
   fake.dialogs = [warning("", "Simulation Warning!")];
   await assert.rejects(pressMenu(["Settings", "Do Not Disturb"], undefined, fake.run), /blocks the simulator's menu.*Simulation Warning!.*Close it/s);
   assert.deepEqual(fake.presses(), []);
+});
+
+test("a menu that macOS has only partly brought back is not used yet", { skip: process.platform === "win32" && "only macOS greys menus" }, async () => {
+  const fake = new FakeSimulator([{ path: ["File", "Kill App"] }, { path: ["Settings", "Tones"], kind: "toggle" }]);
+  fake.greyFor = 3;
+  fake.greyMenus = ["Settings"];
+  assert.ok((await usableMenu(fake.run)).every((item) => item.enabled));
 });

@@ -41,7 +41,7 @@ import { handleRunScenario, scenarioStep, type StepTool } from "./tools/scenario
 import { handleCheckAlwaysOn, handleMemoryUsage } from "./tools/watchface.js";
 import { changesSchema, handleEditDialog, handleGetSettings, handleSetSettings, handleTriggerBackgroundEvent } from "./tools/settings.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
-import { defaultSession, defineTool, holdMs, timeoutMs, waitMs, type Session, type ToolMode, type ToolResult } from "./tools/define.js";
+import { defaultSession, defineTool, holdMs, timeoutMs, waitMs, type Session, type Stopped, type ToolMode, type ToolResult } from "./tools/define.js";
 import { VERSION } from "./version.js";
 
 const INSTRUCTIONS = `Builds, runs and tests Garmin Connect IQ watch faces and apps in Garmin's simulator.
@@ -60,7 +60,7 @@ export function createServer(session: Session = defaultSession): McpServer {
   // Scenarios call these directly, because they hold the simulator for all their steps.
   const tools = new Map<string, StepTool>();
   const tool = <Schema extends z.ZodRawShape>(mode: ToolMode, name: string, description: string, schema: Schema,
-    handler: (args: z.infer<z.ZodObject<Schema>>) => Promise<ToolResult>, annotations?: ToolAnnotations) => {
+    handler: (args: z.infer<z.ZodObject<Schema>>, stopped: Stopped) => Promise<ToolResult>, annotations?: ToolAnnotations) => {
     tools.set(name, { schema, handler });
     defineTool(server, session, { name, description, schema, mode, annotations }, handler);
   };
@@ -190,7 +190,7 @@ export function createServer(session: Session = defaultSession): McpServer {
 
   tool("interrupt", 
     "stop_app",
-    "Close the running app on the watch (File > Kill App) and end its launcher or running unit tests.",
+    "Close the running app on the watch (File > Kill App) and end its launcher or running unit tests. Also ends a running scenario, test_on_devices or button sequence after its current step.",
     {},
     async () => handleStopApp()
   );
@@ -293,7 +293,7 @@ export function createServer(session: Session = defaultSession): McpServer {
           "Whether to capture a screenshot after sequence completes (default: true)"
         ),
     },
-    async (args) => handlePressButtonSequence(args)
+    async (args, stopped) => handlePressButtonSequence(args, stopped)
   );
 
   tool("simulator", 
@@ -475,7 +475,7 @@ export function createServer(session: Session = defaultSession): McpServer {
       timeout_ms: timeoutMs.optional().describe("Give up after this long (default: 10000)"),
       device_id: z.string().optional().describe("Garmin device ID (defaults to the watch on screen)"),
     },
-    async (args) => handleWaitFor(args)
+    async (args, stopped) => handleWaitFor(args, { stopped })
   );
 
   tool("read",
@@ -590,7 +590,7 @@ export function createServer(session: Session = defaultSession): McpServer {
         .describe('e.g. [{"action": "press_button", "button": "start"}, {"action": "wait_for", "for": "log", "text": "saved"}, {"action": "assert_no_errors"}]'),
       timeout_ms: timeoutMs.optional().describe("Stop after this long (default: 60000)"),
     },
-    async (args) => handleRunScenario(args, { tools })
+    async (args, stopped) => handleRunScenario(args, { tools, stopped })
   );
 
   tool("simulator",
@@ -603,7 +603,7 @@ export function createServer(session: Session = defaultSession): McpServer {
       jungle_file: z.string().optional().describe("Jungle build file, absolute or relative to project_dir (default: monkey.jungle)"),
       developer_key_path: z.string().optional().describe("Developer key (.der), absolute or relative to project_dir. Default: as in build_app"),
     },
-    async (args) => handleTestOnDevices(args, { tools })
+    async (args, stopped) => handleTestOnDevices(args, { tools, stopped })
   );
 
   tool("simulator",
@@ -612,7 +612,7 @@ export function createServer(session: Session = defaultSession): McpServer {
     {
       menu_path: z.array(z.string()).min(1).describe('Menu path that opens the dialog, e.g. ["Settings", "Set Weather"]'),
       fields: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
-        .describe('Values by label, e.g. {"Condition": "Rain", "Temperature (C)": 21}. Dates as 2026-03-04T05:06:00. Several fields behind one label: values separated by commas'),
+        .describe('Values by label, e.g. {"Condition": "Rain", "Temperature (C)": 21}. Dates in local time, as 2026-03-04T05:06:00. Several fields behind one label: values separated by commas'),
       button: z.string().optional().describe("Button to press afterwards (default: OK, else Apply or Save)"),
     },
     async (args) => handleEditDialog(args)

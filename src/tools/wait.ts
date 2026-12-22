@@ -1,7 +1,7 @@
 import { formatLogEntry, type LogBuffer } from "../simulator/log-buffer.js";
 import { processManager } from "../simulator/process-manager.js";
 import { waitForSettledScreen } from "../simulator/settle.js";
-import { textResult, type ToolResult } from "./define.js";
+import { textResult, type Stopped, type ToolResult } from "./define.js";
 import { frameContent, openWatch } from "./shared.js";
 
 export interface WaitForArgs {
@@ -19,7 +19,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** Tool handler: wait_for */
 export async function handleWaitFor(
   args: WaitForArgs,
-  { log = processManager.appLogs, open = openWatch }: { log?: LogBuffer; open?: typeof openWatch } = {}
+  { log = processManager.appLogs, open = openWatch, stopped = () => undefined }: { log?: LogBuffer; open?: typeof openWatch; stopped?: Stopped } = {}
 ): Promise<ToolResult> {
   const started = performance.now();
   const timeout = args.timeout_ms ?? 10_000;
@@ -33,6 +33,7 @@ export async function handleWaitFor(
       for (;;) {
         const [line] = log.read({ after, contains: args.text }).entries;
         if (line) return textResult(JSON.stringify({ matched: true, waitedMs: waited(), line: formatLogEntry(line), cursor: line.id }));
+        if (stopped()) throw new Error(`Stopped: ${stopped()}`);
         if (waited() >= timeout) break;
         await sleep(Math.min(50, timeout));
       }
@@ -45,15 +46,16 @@ export async function handleWaitFor(
     const watch = await open(args.device_id);
     let matched: boolean, frame: Buffer;
     if (args.for === "screen_stable") {
-      ({ settled: matched, frame } = await waitForSettledScreen(() => watch.pixels(), { minMs: 0, maxMs: timeout, quietMs: STABLE_MS }));
+      ({ settled: matched, frame } = await waitForSettledScreen(() => watch.pixels(), { minMs: 0, maxMs: timeout, quietMs: STABLE_MS, stopped }));
     } else {
       const first = await watch.pixels();
       do {
         await sleep(30);
         frame = await watch.pixels();
         matched = !frame.equals(first);
-      } while (!matched && waited() < timeout);
+      } while (!matched && waited() < timeout && !stopped());
     }
+    if (!matched && stopped()) throw new Error(`Stopped: ${stopped()}`);
     const waitedMs = waited();
     const result = textResult(JSON.stringify({ matched, waitedMs }), !matched);
     result.content.push(...await frameContent(watch, frame));

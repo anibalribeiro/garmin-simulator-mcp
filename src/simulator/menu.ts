@@ -20,18 +20,30 @@ export async function listMenu(run: Native = runBridgeCommand): Promise<MenuItem
 }
 
 /**
+ * Whether the menu shows what the watch offers. macOS greys out every item under a warning and brings
+ * the menus back one at a time, but each of them always has an item to use otherwise.
+ */
+function isReady(items: MenuItem[]): boolean {
+  const usable = new Set(items.filter((item) => item.enabled && !item.hasSubmenu).map((item) => item.path[0]));
+  return process.platform === "win32" ? usable.size > 0 : items.every((item) => usable.has(item.path[0]));
+}
+
+/**
  * The menu once it can be used. While a warning is open, and for up to a second after it closes,
- * macOS greys out every item, which must not be taken for something the watch lacks.
+ * its items are greyed out, which must not be taken for something the watch lacks.
  */
 export async function usableMenu(run: Native = runBridgeCommand, waitMs = 2000): Promise<MenuItem[]> {
   for (let waited = 0; ; waited += 100) {
     const items = await listMenu(run);
-    if (waited >= waitMs || items.some((item) => item.enabled && !item.hasSubmenu)) return items;
+    if (waited >= waitMs || isReady(items)) return items;
     const dialogs = await listDialogs(run);
     if (dialogs.length) throw new Error(`An open dialog blocks the simulator's menu: ${dialogs.map(describeDialog).join("; ")}. Close it first.`);
     await sleep(100);
   }
 }
+
+/** Before the first app runs the simulator has no watch, and offers little; that says nothing about the watch. */
+export const noAppYet = (items: MenuItem[]) => items.some((item) => item.path.join(">") === "File>Kill App" && !item.enabled);
 
 /**
  * Finds the item a caller means. A full title always wins; part of a title counts only

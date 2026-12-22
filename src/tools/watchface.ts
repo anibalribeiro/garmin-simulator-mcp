@@ -1,7 +1,7 @@
 import { runBridgeCommand } from "../simulator/bridge.js";
 import { openDialog } from "../simulator/dialog-fields.js";
 import { closeDialog, describeDialog, listDialogs, sleep, type Native, type SimulatorDialog } from "../simulator/dialogs.js";
-import { pressMenu, usableMenu } from "../simulator/menu.js";
+import { noAppYet, pressMenu, usableMenu } from "../simulator/menu.js";
 import { textResult, type ToolResult } from "./define.js";
 import { captureSettled, openWatch, type McpToolContent } from "./shared.js";
 
@@ -95,9 +95,11 @@ export async function handleCheckAlwaysOn(
   { run = runBridgeCommand, open = openWatch }: { run?: Native; open?: typeof openWatch } = {}
 ): Promise<ToolResult> {
   try {
-    const modes = (await usableMenu(run)).filter((item) => item.path.length === 3 && MODES.every((title, i) => item.path[i] === title));
+    const menu = await usableMenu(run);
+    const modes = menu.filter((item) => item.path.length === 3 && MODES.every((title, i) => item.path[i] === title));
     const alwaysOn = modes.find((item) => item.path[2] === "Always-On");
     if (!alwaysOn?.enabled) {
+      if (noAppYet(menu)) throw new Error("No app is running, so the simulator does not show what this watch can do. Start one with run_app.");
       return textResult(JSON.stringify({ supported: false, reason: "This watch has no always-on display mode in the simulator." }));
     }
     const previous = modes.find((item) => item.checked)?.path ?? [...MODES, "High Power"];
@@ -123,12 +125,13 @@ export async function handleCheckAlwaysOn(
       screenOff = Boolean(warned);
       // A warning comes with the heat map; it also blocks the menu, so it goes first.
       if (warned) await closeDialog(warned, run);
-      const heatMap = await readWindow(HEAT_MAP, ["File", "View Screen Heat Map"], parseHeatMap, ({ burnIn }) => burnIn !== undefined, run);
+      const heatMap = await readWindow(HEAT_MAP, ["File", "View Screen Heat Map"], parseHeatMap, ({ burnIn, luminancePercent }) => burnIn !== undefined && luminancePercent !== undefined, run);
 
-      const known = heatMap.burnIn !== undefined;
+      // With no app running the simulator says "no burn-in" too, but gives no luminance.
+      const known = heatMap.burnIn === true || (heatMap.burnIn === false && heatMap.luminancePercent !== undefined);
       report = {
         supported: true,
-        ...(known ? { passed: !heatMap.burnIn && !warned } : warned ? { passed: false } : { reason: "The heat map shows no burn-in state, so there is no result." }),
+        ...(known ? { passed: !heatMap.burnIn && !warned } : warned ? { passed: false } : { reason: "The heat map shows no burn-in state with a luminance figure, so there is no result. Is an app running? Start one with run_app." }),
         ...(known ? { burnIn: heatMap.burnIn } : {}),
         luminancePercent: heatMap.luminancePercent,
         limitPercent: warned && parseLuminanceLimit(warned.text),

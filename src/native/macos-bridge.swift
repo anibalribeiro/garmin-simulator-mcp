@@ -159,39 +159,66 @@ func handleActivate() {
     printJSON(["ok": success])
 }
 
-/// The app that would get a click at this point.
-func ownerAt(_ point: CGPoint) -> pid_t? {
+/// The app that would get a click at this point, and its window if that is known not to be the watch's.
+func ownerAt(_ point: CGPoint) -> (pid: pid_t?, otherWindow: String?) {
     var element: AXUIElement?
     var pid: pid_t = 0
     if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &element) == .success,
-       let element = element, AXUIElementGetPid(element, &pid) == .success { return pid }
+       let element = element, AXUIElementGetPid(element, &pid) == .success {
+        let role = axAttribute(element, kAXRoleAttribute as String) as? String
+        let window = role == kAXWindowRole as String ? element : axAttribute(element, kAXWindowAttribute as String).map { $0 as! AXUIElement }
+        return (pid, window.flatMap { isMainWindow($0) ? nil : windowName($0) })
+    }
     // Some windows hide their contents from Accessibility: take the frontmost normal window there.
     let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     for window in windows where window[kCGWindowLayer as String] as? Int == 0 {
         if let dict = window[kCGWindowBounds as String] as? [String: Any], let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary),
-           bounds.contains(point) { return window[kCGWindowOwnerPID as String] as? pid_t }
+           bounds.contains(point) { return (window[kCGWindowOwnerPID as String] as? pid_t, nil) }
     }
-    return nil
+    return (nil, nil)
 }
 
-/// Brings the simulator forward and makes sure it, and nothing on top of it, will get the input:
+/// A window's title or, for a warning without one, what it says.
+func windowName(_ window: AXUIElement) -> String {
+    if let title = getAXTitle(element: window) { return title }
+    let texts = getAXChildren(element: window).filter { axAttribute($0, kAXRoleAttribute as String) as? String == kAXStaticTextRole as String }
+        .compactMap { axAttribute($0, kAXValueAttribute as String) as? String }
+    return texts.isEmpty ? "untitled" : String(texts.joined(separator: " ").prefix(200))
+}
+
+/// Brings the simulator forward and makes sure the watch's window, and nothing on top of it, will get the input:
 /// the mouse at every given point, or the keyboard if there are none. Returns why not, if so.
 func inputBlocked(at points: [CGPoint]) -> String? {
     guard AXIsProcessTrusted() else { return "Accessibility permission not granted; no input was sent." }
     guard let app = findSimulatorApp() else { return "Connect IQ simulator is not running; no input was sent." }
     let simulator = app.processIdentifier
+    let appRef = AXUIElementCreateApplication(simulator)
     _ = activateApp(app)
+    // A modal dialog takes the keys, and the watch ignores the mouse, wherever the dialog is.
+    let windows = axAttribute(appRef, kAXWindowsAttribute as String) as? [AXUIElement] ?? []
+    if let modal = windows.first(where: { !isMainWindow($0) && axAttribute($0, kAXModalAttribute as String) as? Bool == true }) {
+        return "The simulator's dialog \"\(windowName(modal))\" is open and takes all input; no input was sent. Answer it with act_on_ui first."
+    }
+    if points.isEmpty, let main = windows.first(where: isMainWindow) {
+        // Keys go to the focused window, which may be another of the simulator's, such as the heat map.
+        AXUIElementPerformAction(main, kAXRaiseAction as CFString)
+        AXUIElementSetAttributeValue(main, kAXMainAttribute as CFString, kCFBooleanTrue)
+    }
     pause(0.06)
-    var other: pid_t?
+    var blocker = ""
     let end = Date().addingTimeInterval(1)
     repeat {
-        let owners = points.isEmpty ? [NSWorkspace.shared.frontmostApplication?.processIdentifier] : points.map(ownerAt)
-        guard let wrong = owners.first(where: { $0 != simulator }) else { return nil }
-        other = wrong
+        let owners: [(pid: pid_t?, otherWindow: String?)] = points.isEmpty
+            ? [(NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                axAttribute(appRef, kAXFocusedWindowAttribute as String).map { $0 as! AXUIElement }.flatMap { isMainWindow($0) ? nil : windowName($0) })]
+            : points.map(ownerAt)
+        guard let wrong = owners.first(where: { $0.pid != simulator || $0.otherWindow != nil }) else { return nil }
+        blocker = wrong.pid != simulator
+            ? wrong.pid.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } ?? "another app"
+            : "its own window \"\(wrong.otherWindow!)\""
         pause(0.05)
     } while end.timeIntervalSinceNow > 0
-    let name = other.flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } ?? "another app"
-    return "The simulator is covered by \(name); no input was sent."
+    return "The simulator is covered by \(blocker); no input was sent."
 }
 
 func handleClick(args: [String]) {

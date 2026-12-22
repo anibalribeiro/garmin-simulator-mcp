@@ -1,7 +1,7 @@
 import { runBridgeCommand } from "./bridge.js";
 import { editDialog, readDialog, type FieldValue } from "./dialog-fields.js";
 import { describeDialog, type Native } from "./dialogs.js";
-import { listMenu, pressMenu, usableMenu, type MenuItem } from "./menu.js";
+import { listMenu, noAppYet, pressMenu, usableMenu, type MenuItem } from "./menu.js";
 
 export interface SimulatorSettings {
   units: "metric" | "statute";
@@ -92,14 +92,17 @@ export async function readSettings(run: Native = runBridgeCommand): Promise<Part
   return inOrder(values);
 }
 
+const unavailable = (items: MenuItem[]) =>
+  new Error(noAppYet(items) ? "not available while no app is running. Start one with run_app." : "not available on this watch.");
+
 /** The menu item that sets a setting to a value, and whether it should end up checked. */
 function targetItem(items: MenuItem[], place: Exclude<Place, { dialog: string[] }>, value: Value): { path: string[]; checked: boolean } {
   if ("toggle" in place) {
-    if (!items.find(is(place.toggle))?.enabled) throw new Error("not available on this watch.");
+    if (!items.find(is(place.toggle))?.enabled) throw unavailable(items);
     return { path: place.toggle, checked: value as boolean };
   }
   const choices = under(items, place.menu).filter((item) => item.enabled);
-  if (!choices.length) throw new Error("not available on this watch.");
+  if (!choices.length) throw unavailable(items);
   const item = choices.find((choice) => "codes" in place ? codeOf(choice) === value : choice.path.at(-1) === place.items.find(([known]) => known === value)?.[1]);
   if (item) return { path: item.path, checked: true };
   const offered = "codes" in place ? choices.map(codeOf).filter(Boolean) : place.items.filter(([, title]) => choices.some((choice) => choice.path.at(-1) === title)).map(([known]) => known);
@@ -130,11 +133,13 @@ export async function writeSettings(
   const items = await usableMenu(run);
   for (const [path, wanted] of fields(keys)) {
     await attempt(wanted.map(({ key }) => key), async () => {
-      if (!items.find(is(path))?.enabled) throw new Error("not available on this watch.");
+      if (!items.find(is(path))?.enabled) throw unavailable(items);
       const result = await editDialog(path, Object.fromEntries(wanted.map(({ key, label }) => [label, changes[key]!])), undefined, run);
       Object.assign(before, pick(result.before, wanted));
       // The field showing a value does not mean the simulator took it, so look again.
-      const kept = pick(await readDialog(path, run), wanted);
+      const shown = await readDialog(path, run)
+        .catch((error: Error) => { throw new Error(`${result.pressed} was pressed, but what the simulator kept could not be checked: ${error.message}`); });
+      const kept = pick(shown, wanted);
       const refused = wanted.filter(({ key }) => kept[key] !== changes[key]);
       for (const { key } of wanted) if (!refused.some((other) => other.key === key)) after[key] = kept[key];
       if (refused.length) throw new Refused(refused.map(({ key }) => `${key}: the simulator kept ${kept[key]}, not ${changes[key]}`).join("; ") + ".");

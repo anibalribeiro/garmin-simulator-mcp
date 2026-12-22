@@ -5,8 +5,8 @@ import path from "node:path";
 import { z } from "zod";
 import { formatLogEntry, type LogBuffer } from "../simulator/log-buffer.js";
 import { sleep } from "../simulator/dialogs.js";
-import { processManager } from "../simulator/process-manager.js";
-import { textResult, waitMs, type ToolResult } from "./define.js";
+import { CRASH, processManager } from "../simulator/process-manager.js";
+import { textResult, waitMs, type Stopped, type ToolResult } from "./define.js";
 
 /** Tools a step can call, with the arguments that tool takes. */
 export const TOOL_ACTIONS = [
@@ -53,7 +53,7 @@ export interface ScenarioReport {
 
 export interface StepTool {
   schema: z.ZodRawShape;
-  handler: (args: any) => Promise<ToolResult>;
+  handler: (args: any, stopped: Stopped) => Promise<ToolResult>;
 }
 
 const textOf = (result: ToolResult) => result.content.map((item) => item.type === "text" ? item.text : "").filter(Boolean).join(" ");
@@ -77,32 +77,47 @@ export function checkSteps(steps: ScenarioStep[], tools: Map<string, StepTool>):
   });
 }
 
+/** Steps that change nothing, so what the action before them caused still counts for a wait that follows. */
+const isLook = (action: string) => action in OWN_ACTIONS || ["wait_for", "compare_screenshot", "get_screenshot"].includes(action);
+const awaitsChange = (step: ScenarioStep) => step.action === "wait_for" && step.for === "screen_change";
+
 const APP_ERROR = /Encountered an app crash|Unhandled Exception|^Error: /i;
 
 /** Runs steps in order until one fails. Everything it saw is kept in `directory`. */
 export async function runScenario(
   { name, steps, timeout_ms: timeout = 60_000 }: Scenario,
-  { directory, logs, execute }: { directory: string; logs: LogBuffer; execute(action: string, args: object): Promise<ToolResult> }
+  { directory, logs, execute, stopped = () => undefined }: {
+    directory: string; logs: LogBuffer; stopped?: Stopped; execute(action: string, args: object): Promise<ToolResult>;
+  }
 ): Promise<ScenarioReport> {
   const started = performance.now();
   const remaining = () => timeout - (performance.now() - started);
   const ranOut = `The scenario's ${timeout} ms ran out.`;
   const firstLine = logs.cursor;
   let actedAt = firstLine;
+  let pictureBefore: string | undefined;
   const call = async (action: string, args: object) => {
     const result = await execute(action, args);
     if (result.isError) throw new Error(textOf(result));
     return result;
   };
 
-  /** Does one step. Throws if it fails. */
-  const perform = async ({ action, ...args }: ScenarioStep, file: (suffix: string) => string): Promise<Pick<StepReport, "screenshot" | "note">> => {
+  const checkStopped = () => { const reason = stopped(); if (reason) throw new Error(`Stopped: ${reason}`); };
+  const picture = async () => (await execute("get_screenshot", {}).catch(() => undefined))?.content.find((item) => item.type === "image")?.data;
+
+  /** Does one step. Throws if it fails. `following` are the steps after it. */
+  const perform = async ({ action, ...args }: ScenarioStep, file: (suffix: string) => string, following: ScenarioStep[]): Promise<Pick<StepReport, "screenshot" | "note">> => {
+    checkStopped();
     if (remaining() <= 0) throw new Error(ranOut);
     const seen = () => logs.read({ after: firstLine });
     switch (action) {
       case "wait": {
         const wanted = args.ms as number, allowed = remaining();
-        await sleep(Math.min(wanted, allowed));
+        const until = performance.now() + Math.min(wanted, allowed);
+        for (let left = until - performance.now(); left > 0; left = until - performance.now()) {
+          await sleep(Math.min(left, 100));
+          checkStopped();
+        }
         if (wanted > allowed) throw new Error(ranOut);
         return {};
       }
@@ -134,18 +149,30 @@ export async function runScenario(
     }
 
     let input: Record<string, unknown> = args;
+    if (awaitsChange({ action, ...args }) && pictureBefore) {
+      // The last action waited for the screen to settle, so its change is already over.
+      const now = await picture(), before = pictureBefore;
+      pictureBefore = undefined;
+      if (now && now !== before) {
+        const screenshot = file(action);
+        await fs.writeFile(screenshot, Buffer.from(now, "base64"));
+        return { screenshot };
+      }
+    }
     if (action === "wait_for") {
       // A line the last action already logged counts: it can come before this step begins.
       input = { after: args.for === "log" ? actedAt : undefined, ...args, timeout_ms: Math.max(1, Math.round(Math.min(args.timeout_ms as number ?? 10_000, remaining()))) };
-    } else {
+    } else if (!isLook(action)) {
+      const next = following.findIndex((step) => !isLook(step.action));
+      pictureBefore = following.slice(0, next < 0 ? undefined : next).some(awaitsChange) ? await picture() : undefined;
       actedAt = logs.cursor;
     }
     const result = await call(action, input);
-    const picture = result.content.find((item) => item.type === "image");
+    const shown = result.content.find((item) => item.type === "image");
     let screenshot = args.save_path as string | undefined;
-    if (picture && !screenshot) {
+    if (shown && !screenshot) {
       screenshot = file(action);
-      await fs.writeFile(screenshot, Buffer.from(picture.data, "base64"));
+      await fs.writeFile(screenshot, Buffer.from(shown.data, "base64"));
     }
     if (action === "check_always_on") {
       const text = result.content.find((item) => item.type === "text")!.text;
@@ -163,11 +190,13 @@ export async function runScenario(
     const report = { index, action: step.action };
     const durationMs = () => Math.round(performance.now() - begun);
     try {
-      const evidence = await perform(step, file);
+      const evidence = await perform(step, file, steps.slice(index));
+      const errors = logs.read({ after: firstLine }).entries.map((entry) => entry.text).filter((text) => APP_ERROR.test(text));
+      if (errors.some((text) => CRASH.test(text))) throw new Error(`The app crashed: ${errors.join(" ")}`);
       reports.push({ ...report, passed: true, durationMs: durationMs(), ...evidence });
     } catch (error) {
       const took = durationMs(), screenshot = file("failed");
-      const shown = await call("get_screenshot", { save_path: screenshot }).then(() => true, () => false);
+      const shown = !stopped() && await call("get_screenshot", { save_path: screenshot }).then(() => true, () => false);
       reports.push({ ...report, passed: false, durationMs: took, ...(shown ? { screenshot } : {}), error: messageOf(error) });
       break;
     }
@@ -186,16 +215,16 @@ export async function runScenario(
 /** Tool handler: run_test_scenario */
 export async function handleRunScenario(
   args: Scenario,
-  { tools, logs = processManager.appLogs, root }: { tools: Map<string, StepTool>; logs?: LogBuffer; root?: string }
+  { tools, logs = processManager.appLogs, root, stopped = () => undefined }: { tools: Map<string, StepTool>; logs?: LogBuffer; root?: string; stopped?: Stopped }
 ): Promise<ToolResult> {
   try {
     const steps = checkSteps(args.steps, tools);
     const report = await runScenario({ ...args, steps }, {
-      directory: await createArtifactDir("scenarios", root), logs,
+      directory: await createArtifactDir("scenarios", root), logs, stopped,
       execute: async (action, input) => {
         const tool = tools.get(action);
         if (!tool) throw new Error(`${action} is not available.`);
-        return tool.handler(input);
+        return tool.handler(input, stopped);
       },
     });
     const result = textResult(JSON.stringify(report), !report.passed);

@@ -97,8 +97,18 @@ test("a date fills every date field under its label, and other buttons may keep 
   const fake = opening("time", "Simulation", "Time Simulation");
   const { after, dialogOpen } = await editDialog(["Simulation", "Time Simulation"], { "Set Simulation Date and Time": "2026-03-04T05:06:00Z" }, "Start", fake.run);
   assert.deepEqual(actions(fake).slice(0, 2), [["0.0", "set-date", "2026-03-04T05:06:00Z"], ["0.1", "set-date", "2026-03-04T05:06:00Z"]]);
-  assert.equal(after["Set Simulation Date and Time"], "2026-03-04T05:06:00Z");
+  assert.equal(new Date(String(after["Set Simulation Date and Time"])).toISOString(), "2026-03-04T05:06:00.000Z");
   assert.equal(dialogOpen, true);
+});
+
+test("dates are local, going in and coming out, and a date without a time is that day's midnight", async () => {
+  const label = "Set Simulation Date and Time";
+  for (const [given, shown] of [["2026-03-04", "2026-03-04T00:00:00"], ["2026-03-04T05:06:00", "2026-03-04T05:06:00"]]) {
+    const fake = opening("time", "Simulation", "Time Simulation");
+    const { after } = await editDialog(["Simulation", "Time Simulation"], { [label]: given }, "Start", fake.run);
+    assert.equal(after[label], shown);
+    assert.equal(actions(fake)[0][2], new Date(shown).toISOString().replace(".000", ""));
+  }
 });
 
 test("a value that does not stick, a bad value or an unknown button closes the dialog and fails", async () => {
@@ -147,6 +157,18 @@ test("edit_simulator_dialog looks again after OK and says when the simulator kep
   assert.equal(limited.after["Battery Percentage"], 100);
   assert.match(limited.note, /"Battery Percentage" is 100, not 500/);
   assert.deepEqual(fake.dialogs, []);
+});
+
+test("an edit that was applied but cannot be checked is not reported as failed", async () => {
+  const fake = opening("battery", ...BATTERY);
+  fake.onAction = (node, action) => {
+    if (action === "AXPress" && node.AXTitle === "OK") { fake.dialogs.push(warning("", "Simulation Warning!", 1)); fake.greyFor = Infinity; }
+  };
+  const result = await handleEditDialog({ menu_path: BATTERY, fields: { "Battery Percentage": 15 } }, fake.run);
+  assert.equal(result.isError, undefined);
+  const report = JSON.parse((result.content[0] as { text: string }).text);
+  assert.equal(report.after["Battery Percentage"], 15);
+  assert.match(report.note, /OK was pressed.*could not be checked.*Simulation Warning!/s);
 });
 
 test("trigger_background_event picks from the dialog's own events", async () => {

@@ -4,16 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import { spawn, execFile, ChildProcess } from "node:child_process";
 import type { GarminSdkPaths } from "../types.js";
+import { killTree, killTreeSync, spawnSdkTool } from "./child-process.js";
 import { parseUnitTestOutput, type UnitTestSummary } from "./unit-results.js";
-
-function spawnSdkTool(tool: string, args: string[], options?: { cwd?: string }): ChildProcess {
-  if (process.platform !== "win32" || !/monkey(c|do)\.bat$/i.test(tool)) return spawn(tool, args, options);
-  const bin = path.dirname(tool);
-  const jar = path.join(bin, "monkeybrains.jar");
-  if (/monkeyc\.bat$/i.test(tool)) return spawn("java", ["-Xms1g", "-Dfile.encoding=UTF-8", "-cp", jar, "com.garmin.monkeybrains.Monkeybrains", ...args], options);
-  const [prg, device, ...rest] = args;
-  return spawn("java", ["-classpath", jar, "com.garmin.monkeybrains.monkeydodeux.MonkeyDoDeux", "-f", prg, "-d", device, "-s", path.join(bin, "shell.exe"), ...rest], options);
-}
 
 export interface BuildProjectOptions {
   projectDir: string;
@@ -74,6 +66,10 @@ export class SimulatorProcessManager {
   public readonly maxBufferSize: number;
   private currentDeviceId?: string;
   private activeProcess: ChildProcess | null = null;
+  private testProcess: ChildProcess | null = null;
+  /** Every SDK tool still running, so none outlives the server. */
+  private readonly children = new Set<ChildProcess>();
+  private starting: Promise<unknown> = Promise.resolve();
 
   constructor(maxBufferSize = 500) {
     this.maxBufferSize = maxBufferSize;
@@ -134,7 +130,9 @@ export class SimulatorProcessManager {
    * Returns whether an app process is currently active.
    */
   public isAppRunning(): boolean {
-    return this.activeProcess !== null && !this.activeProcess.killed;
+    // `killed` only says a signal was sent, not that the process ended.
+    const child = this.activeProcess;
+    return child !== null && child.exitCode === null && child.signalCode === null;
   }
 
   /**
@@ -142,6 +140,21 @@ export class SimulatorProcessManager {
    */
   public getActiveProcess(): ChildProcess | null {
     return this.activeProcess;
+  }
+
+  private start(tool: string, args: string[], options?: { cwd?: string }): ChildProcess {
+    const child = spawnSdkTool(tool, args, options);
+    this.children.add(child);
+    const forget = () => this.children.delete(child);
+    child.once("close", forget);
+    child.once("error", forget);
+    return child;
+  }
+
+  /** Ends every running SDK tool at once. For process exit; use stopActiveApp() otherwise. */
+  public dispose(): void {
+    for (const child of this.children) killTreeSync(child);
+    this.children.clear();
   }
 
   /**
@@ -379,7 +392,7 @@ export class SimulatorProcessManager {
     this.appendLog("system", `Compiling project: ${sdkPaths.monkeycPath} ${args.join(" ")}`);
 
     return new Promise<BuildResult>((resolve) => {
-      const child = spawnSdkTool(sdkPaths.monkeycPath, args, {
+      const child = this.start(sdkPaths.monkeycPath, args, {
         cwd: options.projectDir,
       });
 
@@ -454,8 +467,18 @@ export class SimulatorProcessManager {
    * Kills any previously running monkeydo process before starting a new one.
    * Streams stdout and stderr lines into the log ring buffer.
    * Waits until deviceStarted / appStarted is detected or waitMs elapses.
+   * Launches happen one after another: two at once would leave a launcher nobody tracks.
    */
-  public async runAppInSimulator(
+  public runAppInSimulator(
+    sdkPaths: GarminSdkPaths,
+    options: RunAppOptions
+  ): Promise<RunAppResult> {
+    const result = this.starting.then(() => this.launchApp(sdkPaths, options));
+    this.starting = result.catch(() => {});
+    return result;
+  }
+
+  private async launchApp(
     sdkPaths: GarminSdkPaths,
     options: RunAppOptions
   ): Promise<RunAppResult> {
@@ -486,7 +509,7 @@ export class SimulatorProcessManager {
       const fatalRegex = /Unable to connect to simulator|Unable to launch|not properly signed|Encountered an app crash|Unable to find given PRG|Invalid PRG file|MonkeyDoDeuxException|Unhandled Exception/i;
       let fatal: string | undefined;
 
-      const child = spawnSdkTool(sdkPaths.monkeydoPath, args);
+      const child = this.start(sdkPaths.monkeydoPath, args);
       this.activeProcess = child;
 
       const finish = (launched: boolean, startupConfirmed = false) => {
@@ -507,7 +530,7 @@ export class SimulatorProcessManager {
 
       const stopChild = () => {
         if (this.activeProcess === child) this.activeProcess = null;
-        try { child.kill("SIGTERM"); } catch { /* already gone */ }
+        void killTree(child);
       };
 
       const waitTimer = setTimeout(() => {
@@ -585,52 +608,16 @@ export class SimulatorProcessManager {
   }
 
   /**
-   * Stops the currently active monkeydo app session.
+   * Ends the app's launcher and any running unit tests, including everything they started.
    */
   public async stopActiveApp(): Promise<{ stopped: boolean }> {
-    if (!this.activeProcess) {
-      return { stopped: false };
-    }
-
-    const proc = this.activeProcess;
+    const running = [this.activeProcess, this.testProcess].filter((child) => child !== null);
     this.activeProcess = null;
-
-    if (proc.killed) {
-      return { stopped: true };
-    }
-
-    return new Promise<{ stopped: boolean }>((resolve) => {
-      let resolved = false;
-
-      const finish = () => {
-        if (!resolved) {
-          resolved = true;
-          this.appendLog("system", "Active app session stopped.");
-          resolve({ stopped: true });
-        }
-      };
-
-      const forceKillTimer = setTimeout(() => {
-        try {
-          proc.kill("SIGKILL");
-        } catch {
-          // Ignore error
-        }
-        finish();
-      }, 500);
-
-      proc.once("close", () => {
-        clearTimeout(forceKillTimer);
-        finish();
-      });
-
-      try {
-        proc.kill("SIGTERM");
-      } catch {
-        clearTimeout(forceKillTimer);
-        finish();
-      }
-    });
+    this.testProcess = null;
+    if (!running.length) return { stopped: false };
+    await Promise.all(running.map((child) => killTree(child)));
+    this.appendLog("system", "Active app session stopped.");
+    return { stopped: true };
   }
 
   /**
@@ -650,6 +637,8 @@ export class SimulatorProcessManager {
       testName: options.testName,
     });
 
+    // The simulator serves one launcher at a time.
+    await this.stopActiveApp();
     this.appendLog("system", `Running unit tests: ${sdkPaths.monkeydoPath} ${args.join(" ")}`);
 
     return new Promise<RunUnitTestsResult>((resolve) => {
@@ -657,11 +646,14 @@ export class SimulatorProcessManager {
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
 
-      const child = spawnSdkTool(sdkPaths.monkeydoPath, args);
+      const child = this.start(sdkPaths.monkeydoPath, args);
+
+      this.testProcess = child;
 
       const finish = (result: RunUnitTestsResult) => {
         if (!settled) {
           settled = true;
+          if (this.testProcess === child) this.testProcess = null;
           if (timeoutTimer) {
             clearTimeout(timeoutTimer);
           }
@@ -671,20 +663,18 @@ export class SimulatorProcessManager {
 
       const timeoutTimer = setTimeout(() => {
         this.appendLog("system", `Unit tests timed out after ${timeoutMs}ms.`);
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Ignore
-        }
+        const ended = killTree(child, 0);
         const currentOutput = [Buffer.concat(stdoutChunks), Buffer.concat(stderrChunks)]
           .map((buffer) => buffer.toString("utf-8")).filter(Boolean).join("\n");
-        finish({
+        settled = true;
+        if (this.testProcess === child) this.testProcess = null;
+        void ended.then(() => resolve({
           passed: false,
           exitCode: -1,
           output: currentOutput + `\n[TEST TIMEOUT: Exceeded ${timeoutMs}ms]`,
           summary: parseUnitTestOutput(currentOutput),
           timedOut: true,
-        });
+        }));
       }, timeoutMs);
 
       child.stdout?.on("data", (chunk: Buffer) => {

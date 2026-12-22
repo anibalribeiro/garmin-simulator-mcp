@@ -562,16 +562,10 @@ export async function main(): Promise<void> {
   await server.connect(transport);
   // Do not leave a simulator launcher behind when this server exits; stale
   // monkeydo/shell processes accumulate and fight over port 1234.
-  const killChild = () => {
-    const child = processManager.getActiveProcess();
-    if (child) { try { child.kill("SIGKILL"); } catch { /* gone */ } }
-  };
-  process.once("exit", killChild);
-  process.once("SIGINT", () => { killChild(); process.exit(0); });
-  process.once("SIGTERM", () => { killChild(); process.exit(0); });
-  // A stdio client that just closes the pipe leaves no signal and no exit, so the
-  // server used to outlive its client with the monkeydo child still attached.
-  const shutdown = () => { killChild(); process.exit(0); };
+  process.once("exit", () => processManager.dispose());
+  const shutdown = () => process.exit(0);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, shutdown);
+  // A client that just closes the pipe sends no signal, so watch for that too.
   process.stdin.once("end", shutdown);
   process.stdin.once("close", shutdown);
 }

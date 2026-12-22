@@ -3,7 +3,11 @@
 param([string]$EncodedArgs, [string]$SimulatorPath)
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object System.Text.UTF8Encoding $false
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, Accessibility
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, UIAutomationClientsideProviders, System.Drawing, Accessibility
+# PowerShell does not load the providers for standard Windows controls by itself. Without them
+# every label, button and field is a plain "Pane" with no value.
+$providers = [AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq 'UIAutomationClientsideProviders' } | Select-Object -First 1
+[System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($providers.GetName())
 Add-Type -ReferencedAssemblies ([Accessibility.IAccessible].Assembly.Location) -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;

@@ -34,30 +34,39 @@ import {
   handleSetGlanceMode,
   handleTriggerMenuAction,
 } from "./tools/environment.js";
-import { holdMs, timeoutMs, waitMs } from "./tools/define.js";
+import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import { defaultSession, defineTool, holdMs, timeoutMs, waitMs, type Session, type ToolMode, type ToolResult } from "./tools/define.js";
 import { VERSION } from "./version.js";
+
+const INSTRUCTIONS = `Builds, runs and tests Garmin Connect IQ watch faces and apps in Garmin's simulator.
+
+Usual order: simulator_status, launch_simulator if it is not running, build_app, run_app, then look with get_screenshot and get_app_logs. Pass device_id once; the watch run last stays active, and the watch on screen always decides where input goes.
+Coordinates are display pixels, or ratios from 0 to 1 with normalized: true.
+Pass the Cursor from get_app_logs as after to read only new lines.
+One session drives the simulator at a time. Reading always works; other tools are refused while another session is active.
+If a menu press or stop_app reports an open dialog, close it with inspect_ui and act_on_ui (action close) before going on.`;
 
 /**
  * Creates and configures the Garmin Emulator MCP Server.
  */
-export function createServer(): McpServer {
-  const server = new McpServer({
-    name: "garmin-emulator-mcp",
-    version: VERSION,
-  });
+export function createServer(session: Session = defaultSession): McpServer {
+  const server = new McpServer({ name: "garmin-emulator-mcp", version: VERSION }, { instructions: INSTRUCTIONS });
+  const tool = <Schema extends z.ZodRawShape>(mode: ToolMode, name: string, description: string, schema: Schema,
+    handler: (args: z.infer<z.ZodObject<Schema>>) => Promise<ToolResult>, annotations?: ToolAnnotations) =>
+    defineTool(server, session, { name, description, schema, mode, annotations }, handler);
 
   // ==========================================
   // Lifecycle Tools
   // ==========================================
 
-  server.tool(
+  tool("read", 
     "simulator_status",
     "Inspect Connect IQ simulator process status, window ID, bounds, macOS Screen Recording and Accessibility permissions, TCP port 1234 status, and active device profile metadata.",
     {},
-    async () => handleSimulatorStatus()
+    async () => handleSimulatorStatus(session.lock)
   );
 
-  server.tool(
+  tool("simulator", 
     "launch_simulator",
     "Launch the Garmin Connect IQ simulator application (ConnectIQ.app) from the SDK and wait for its TCP port 1234 to be open.",
     {
@@ -66,11 +75,13 @@ export function createServer(): McpServer {
         .describe(
           "Maximum milliseconds to wait for the simulator TCP port 1234 to open (default: 15000)"
         ),
+      take_over: z.boolean().optional()
+        .describe("Take the simulator from another session that is still active"),
     },
     async (args) => handleLaunchSimulator(args)
   );
 
-  server.tool(
+  tool("read", 
     "list_devices",
     "List all installed Garmin device profiles in Connect IQ SDK Devices directory with display resolutions, touch support, screen shape, and available buttons.",
     {
@@ -88,7 +99,7 @@ export function createServer(): McpServer {
     async (args) => handleListDevices(args)
   );
 
-  server.tool(
+  tool("read", 
     "set_active_device",
     "Set the active Garmin device ID for subsequent simulator commands, button presses, touch gestures, and screenshot cropping.",
     {
@@ -98,10 +109,9 @@ export function createServer(): McpServer {
           "Target device ID (e.g. 'fenix847mm', 'venu3', 'fr965', 'epix2pro47mm')"
         ),
     },
-    async (args) => handleSetActiveDevice(args)
-  );
+    async (args) => handleSetActiveDevice(args), { readOnlyHint: false });
 
-  server.tool(
+  tool("read", 
     "build_app",
     "Build a Monkey C project for a specified device using the SDK monkeyc compiler.",
     {
@@ -137,10 +147,9 @@ export function createServer(): McpServer {
         .optional()
         .describe("Extra CLI flags to pass directly to monkeyc"),
     },
-    async (args) => handleBuildApp(args)
-  );
+    async (args) => handleBuildApp(args), { readOnlyHint: false });
 
-  server.tool(
+  tool("simulator", 
     "run_app",
     "Push and run a compiled Monkey C executable (.prg) on the active device in the simulator using monkeydo, and stream logs.",
     {
@@ -166,14 +175,14 @@ export function createServer(): McpServer {
     async (args) => handleRunApp(args)
   );
 
-  server.tool(
+  tool("interrupt", 
     "stop_app",
     "Close the running app on the watch (File > Kill App) and end its launcher or running unit tests.",
     {},
     async () => handleStopApp()
   );
 
-  server.tool(
+  tool("simulator", 
     "run_unit_tests",
     "Run Monkey C unit tests for a compiled .prg test binary in the simulator using monkeydo -t.",
     {
@@ -199,7 +208,7 @@ export function createServer(): McpServer {
   // Navigation & User Input Tools
   // ==========================================
 
-  server.tool(
+  tool("simulator", 
     "press_button",
     "Press a physical bezel button on the active Garmin device (e.g. 'select', 'back', 'up', 'down', 'menu'). Supports short clicks or long-press holds, and returns the updated watch screen.",
     {
@@ -244,7 +253,7 @@ export function createServer(): McpServer {
     async (args) => handlePressButton(args)
   );
 
-  server.tool(
+  tool("simulator", 
     "press_button_sequence",
     "Execute a sequence of button presses in order with configurable delays, capturing the final watch screen.",
     {
@@ -274,7 +283,7 @@ export function createServer(): McpServer {
     async (args) => handlePressButtonSequence(args)
   );
 
-  server.tool(
+  tool("simulator", 
     "send_key",
     "Send a platform virtual key code or named key ('enter', 'esc', 'up', 'down', 'menu', 'space') to the Connect IQ simulator window.",
     {
@@ -312,7 +321,7 @@ export function createServer(): McpServer {
     async (args) => handleSendKey(args)
   );
 
-  server.tool(
+  tool("simulator", 
     "tap_screen",
     "Tap the watch touchscreen at specific display coordinates (X, Y) or normalized coordinates (0.0..1.0).",
     {
@@ -351,7 +360,7 @@ export function createServer(): McpServer {
     async (args) => handleTapScreen(args)
   );
 
-  server.tool(
+  tool("simulator", 
     "swipe_screen",
     "Synthesize a touch drag gesture on the watch display in a cardinal direction ('up', 'down', 'left', 'right'), adhering to device gesture thresholds.",
     {
@@ -379,7 +388,7 @@ export function createServer(): McpServer {
     async (args) => handleSwipeScreen(args)
   );
 
-  server.tool(
+  tool("simulator", 
     "hold_screen",
     "Long-press at specific coordinates on the watch touchscreen (e.g. to open a watchface complication or menu).",
     {
@@ -421,7 +430,7 @@ export function createServer(): McpServer {
   // Visual Inspection & Logs Tools
   // ==========================================
 
-  server.tool(
+  tool("read", 
     "get_screenshot",
     "Capture a screenshot of the Connect IQ simulator. Supports watch display crop ('screen', 1:1 pixel mapping), full window with bezel ('bezel'), or annotated debug view with button hitboxes and coordinate grid ('annotated').",
     {
@@ -443,7 +452,7 @@ export function createServer(): McpServer {
     async (args) => handleGetScreenshot(args)
   );
 
-  server.tool(
+  tool("read", 
     "get_app_logs",
     "Retrieve console output, System.println logs, and crash traces from the running Monkey C application and simulator.",
     {
@@ -474,7 +483,7 @@ export function createServer(): McpServer {
   // Environment & Menu Automation Tools
   // ==========================================
 
-  server.tool(
+  tool("simulator", 
     "trigger_menu_action",
     "Press an item in the simulator's own menus and read the result back. Reports open dialogs. A full title always wins; part of a title works when only one item has it.",
     {
@@ -498,7 +507,7 @@ export function createServer(): McpServer {
     async (args) => handleTriggerMenuAction(args)
   );
 
-  server.tool(
+  tool("simulator", 
     "set_glance_mode",
     "Set or toggle whether apps launch as a glance (Settings > Glance Launch Mode).",
     {
@@ -523,25 +532,29 @@ export function createServer(): McpServer {
     async (args) => handleSetGlanceMode(args)
   );
 
-  server.tool("inspect_ui", "Read the simulator's windows, native dialogs and own menus. Paths are ephemeral: inspect before acting.",
+  tool("read", "inspect_ui", "Read the simulator's windows, native dialogs and own menus. Paths are ephemeral: inspect before acting.",
     { depth: z.number().int().min(1).max(14).default(7) },
     async ({ depth }) => testingResult(() => inspectUI(depth)));
-  server.tool("act_on_ui", "Act on a freshly inspected native simulator element. set writes AXValue; AXPress activates controls; close leaves a dialog without applying it. The menus of macOS itself are refused.",
+  tool("simulator", "act_on_ui", "Act on a freshly inspected native simulator element. set writes AXValue; AXPress activates controls; close leaves a dialog without applying it. The menus of macOS itself are refused.",
     { path: z.array(z.number().int().nonnegative()).min(1), action: z.enum(["set", "select", "focus", "AXPress", "AXConfirm", "AXIncrement", "AXDecrement", "close"]), value: z.string().optional() },
     async (args) => testingResult(() => actOnUI(args.path, args.action, args.value)));
-  server.tool("snapshot_app_files", "Back up only files matching explicit PRG basenames from simulator APPS. Does not stop the app; use an idle/stopped session.",
+  tool("read", "snapshot_app_files", "Back up only files matching explicit PRG basenames from simulator APPS. Does not stop the app; use an idle/stopped session.",
     { directory: z.string(), app_names: z.array(z.string()) },
-    async (args) => testingResult(() => snapshotAppFiles(args.directory, args.app_names)));
-  server.tool("restore_app_files", "Restore a verified app-scoped snapshot. Requires explicit confirmation and a stopped app; never use while app/background writes are active.",
+    async (args) => testingResult(() => snapshotAppFiles(args.directory, args.app_names)), { readOnlyHint: false });
+  tool("simulator", "restore_app_files", "Restore a verified app-scoped snapshot. Requires explicit confirmation and a stopped app; never use while app/background writes are active.",
     { directory: z.string(), app_names: z.array(z.string()), confirm_stopped: z.literal(true) },
-    async (args) => testingResult(() => restoreAppFiles(args.directory, args.app_names)));
-  server.tool("terminate_simulator", "Terminate only ConnectIQ.app; force is for an unresponsive simulator. Does not delete stored data. Relaunch separately after confirming stopped status.",
+    async (args) => testingResult(() => restoreAppFiles(args.directory, args.app_names)), { destructiveHint: true });
+  tool("interrupt", "terminate_simulator", "Terminate only ConnectIQ.app; force is for an unresponsive simulator. Does not delete stored data. Relaunch separately after confirming stopped status.",
     { force: z.boolean().default(false) },
-    async ({ force }) => testingResult(() => runBridgeCommand(["terminate", ...(force ? ["--force"] : [])])));
-  server.tool("recognize_image_text", "Recognize text in a saved simulator PNG using on-device OCR. Returns text and normalized bounds; confidence is available on macOS. OCR is evidence, not a replacement for storage assertions.",
+    async ({ force }) => {
+      const result = await testingResult(() => runBridgeCommand(["terminate", ...(force ? ["--force"] : [])]));
+      if (!result.isError) session.lock.release();
+      return result;
+    }, { destructiveHint: true });
+  tool("read", "recognize_image_text", "Recognize text in a saved simulator PNG using on-device OCR. Returns text and normalized bounds; confidence is available on macOS. OCR is evidence, not a replacement for storage assertions.",
     { image_path: z.string() },
     async ({ image_path }) => testingResult(() => runBridgeCommand(["ocr", image_path])));
-  server.tool("close_storage_editor", "Close the simulator's persistent-storage editor and verify the window is gone. Safe when already closed.",
+  tool("simulator", "close_storage_editor", "Close the simulator's persistent-storage editor and verify the window is gone. Safe when already closed.",
     {},
     async () => testingResult(() => runBridgeCommand(["storage-close"])));
   return server;
@@ -556,7 +569,10 @@ export async function main(): Promise<void> {
   await server.connect(transport);
   // Do not leave a simulator launcher behind when this server exits; stale
   // monkeydo/shell processes accumulate and fight over port 1234.
-  process.once("exit", () => processManager.dispose());
+  process.once("exit", () => {
+    processManager.dispose();
+    defaultSession.lock.release();
+  });
   const shutdown = () => process.exit(0);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, shutdown);
   // A client that just closes the pipe sends no signal, so watch for that too.

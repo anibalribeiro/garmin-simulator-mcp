@@ -16,7 +16,9 @@ import {
   setActiveDeviceId,
   type McpToolContent,
 } from "./shared.js";
+import { defaultSession } from "./define.js";
 import { testingResult } from "./testing.js";
+import type { LockInfo } from "../simulator/session-lock.js";
 import type { DeviceProfile } from "../types.js";
 
 export interface SimulatorStatusResult {
@@ -28,6 +30,8 @@ export interface SimulatorStatusResult {
     screenRecording: boolean;
     accessibility: boolean;
   };
+  /** Which session drives the simulator. */
+  session: { mine: boolean; heldBy?: LockInfo };
   activeDeviceId: string;
   /** The watch the simulator shows, when its window title names an installed one. */
   deviceOnScreen?: string;
@@ -51,7 +55,7 @@ export interface SimulatorStatusResult {
  * Checks the status of the Connect IQ simulator process, window, network port,
  * permissions, and active device profile.
  */
-export async function getSimulatorStatus(): Promise<SimulatorStatusResult> {
+export async function getSimulatorStatus(lock = defaultSession.lock): Promise<SimulatorStatusResult> {
   const windowInfo = await getWindowInfo();
   const port1234Open = await processManager.isSimulatorPortOpen(1234);
   const activeDeviceId = getActiveDeviceId();
@@ -69,6 +73,7 @@ export async function getSimulatorStatus(): Promise<SimulatorStatusResult> {
     windowId: windowInfo.windowId,
     bounds: windowInfo.bounds,
     permissions: windowInfo.permissions,
+    session: { mine: lock.isMine(), heldBy: lock.activeHolder() },
     activeDeviceId,
     deviceOnScreen: deviceFromWindowTitle(windowInfo.title),
     app: processManager.activeApp,
@@ -98,12 +103,12 @@ export async function getSimulatorStatus(): Promise<SimulatorStatusResult> {
 /**
  * Tool handler: simulator_status
  */
-export async function handleSimulatorStatus(): Promise<{
+export async function handleSimulatorStatus(lock = defaultSession.lock): Promise<{
   content: McpToolContent[];
   isError?: boolean;
 }> {
   try {
-    const status = await getSimulatorStatus();
+    const status = await getSimulatorStatus(lock);
     return {
       content: [
         {

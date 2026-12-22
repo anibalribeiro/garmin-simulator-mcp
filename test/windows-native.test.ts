@@ -139,6 +139,11 @@ async function run() {
     const [received] = await listDialogs(bridge);
     assert.deepEqual(received.text, ["42.5 True Sleep Event 2026-03-04 05:06:07"], "the program must receive the values, not just show them");
     await closeDialog(received, bridge);
+    // One year up and down from 29 February ends on the 28th, so another part of the date must move.
+    await editDialog(["Settings", "Set Battery Status"], { Date: "2028-02-29T23:59:59" }, undefined, bridge);
+    const [leapDay] = await listDialogs(bridge);
+    assert.deepEqual(leapDay.text, ["50.0 False none 2028-02-29 23:59:59"]);
+    await closeDialog(leapDay, bridge);
     await assert.rejects(editDialog(["Settings", "Set Battery Status"], { "Event Type": "Lunch" }, undefined, bridge), /Temporal Event, Sleep Event, Wake Event/);
     assert.deepEqual(await listDialogs(bridge), [], "a refused edit must close the dialog");
     console.log("PASS fills a dialog by label, and the program receives the values");

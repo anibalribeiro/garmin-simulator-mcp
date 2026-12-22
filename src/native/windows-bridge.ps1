@@ -145,10 +145,30 @@ public static class GarminWin {
    if (!DateMessage(picker, 0x1001, ref v) || v.Year == 0) return ""; // DTM_GETSYSTEMTIME
    return new DateTime(v.Year, v.Month, v.Day, v.Hour, v.Minute, v.Second, DateTimeKind.Local).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
  }
+ private static bool SameTime(SYSTEMTIME a, SYSTEMTIME b) {
+   return a.Year == b.Year && a.Month == b.Month && a.Day == b.Day && a.Hour == b.Hour && a.Minute == b.Minute && a.Second == b.Second;
+ }
+ private static void SendKey(IntPtr h, uint key) {
+   UIntPtr result;
+   SendMessageTimeout(h, 0x100, new UIntPtr(key), new IntPtr(1), 2, 1000, out result); // WM_KEYDOWN
+   SendMessageTimeout(h, 0x101, new UIntPtr(key), new IntPtr(1), 2, 1000, out result); // WM_KEYUP
+ }
+ // Setting a date by message tells the program nothing, and its notice cannot be sent from another
+ // process. The picker sends it when a key changes the date, so one part goes up and down again. Where
+ // that ends on another day (29 February, one year up and down) or does nothing, the next part is tried.
  public static bool SetDate(IntPtr picker, string iso) {
    DateTime d = DateTime.Parse(iso, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal).ToLocalTime();
    var v = new SYSTEMTIME { Year = (ushort)d.Year, Month = (ushort)d.Month, DayOfWeek = (ushort)d.DayOfWeek, Day = (ushort)d.Day, Hour = (ushort)d.Hour, Minute = (ushort)d.Minute, Second = (ushort)d.Second };
-   return DateMessage(picker, 0x1002, ref v); // DTM_SETSYSTEMTIME
+   for (int part = 0; part < 8; part++) {
+     SYSTEMTIME up = v, down = v;
+     if (!DateMessage(picker, 0x1002, ref down)) return false; // DTM_SETSYSTEMTIME
+     SendKey(picker, 0x26); // VK_UP
+     bool changed = DateMessage(picker, 0x1001, ref up) && !SameTime(up, v);
+     SendKey(picker, 0x28); // VK_DOWN
+     if (changed && DateMessage(picker, 0x1001, ref down) && SameTime(down, v)) return true;
+     SendKey(picker, 0x27); // VK_RIGHT
+   }
+   return false;
  }
  public static bool PressMenu(IntPtr window, string[] path) {
    IntPtr menu = GetMenu(window); int index = -1;
@@ -306,7 +326,7 @@ function run {
    if ($index -lt 0) { output @{ok=$false; error="""$($a[3])"" is not one of the choices"; choices=$choices}; return }
    if ($combo) { [GarminWin]::ChooseCombo($handle,$index) } else { $items[$index].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
   }
-  'set-date' { if (![GarminWin]::SetDate([IntPtr]$el.Current.NativeWindowHandle,$a[3])) { throw 'The date could not be set' } }
+  'set-date' { $el.SetFocus(); if (![GarminWin]::SetDate([IntPtr]$el.Current.NativeWindowHandle,$a[3])) { throw 'The date could not be set' } }
   'close' {
    $handle=[IntPtr]$el.Current.NativeWindowHandle
    if ($handle -eq [IntPtr]::Zero -or $handle -eq $process.Watch) { throw 'Only a dialog can be closed; use terminate_simulator for the simulator itself' }

@@ -9,16 +9,19 @@ import { describeDialog, listDialogs, sleep, type Native } from "../simulator/di
 import { listMenu } from "../simulator/menu.js";
 import { processManager, type ActiveApp } from "../simulator/process-manager.js";
 import {
-  captureAndFormatScreenshot,
+  captureSettled,
+  openWatch,
+  type Watch,
   deviceFromWindowTitle,
   getActiveDeviceId,
   resolveActiveDeviceProfile,
   setActiveDeviceId,
   type McpToolContent,
 } from "./shared.js";
-import { defaultSession } from "./define.js";
+import { defaultSession, textResult, type ToolResult } from "./define.js";
 import { testingResult } from "./testing.js";
 import type { LockInfo } from "../simulator/session-lock.js";
+import { waitForApp, waitForSettledScreen } from "../simulator/settle.js";
 import type { DeviceProfile } from "../types.js";
 
 export interface SimulatorStatusResult {
@@ -182,47 +185,22 @@ export async function handleLaunchSimulator(args?: {
   }
 }
 
-/**
- * Tool handler: list_devices
- */
-export async function handleListDevices(args?: {
+/** Tool handler: list_devices. Every installed watch fits in one short answer; buttons come on request. */
+export async function handleListDevices(args: {
   query?: string;
   touch_only?: boolean;
-}): Promise<{
-  content: McpToolContent[];
-  isError?: boolean;
-}> {
+  details?: boolean;
+} = {}, devicesDir?: string): Promise<ToolResult> {
   try {
-    const devices = listInstalledDevices({
-      query: args?.query,
-      touchOnly: args?.touch_only,
-    });
-
-    return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            {
-              total: devices.length,
-              devices,
-            },
-            null,
-            2
-          ),
-        },
-      ],
-    };
-  } catch (err: any) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Failed to list installed devices: ${err?.message || err}`,
-        },
-      ],
-      isError: true,
-    };
+    const found = listInstalledDevices({ query: args.query, touchOnly: args.touch_only, devicesDir });
+    const detailed = args.details ?? found.length <= 5;
+    const devices = found.map(({ deviceId, displayName, resolution, shape, isTouch, buttons }) => ({
+      deviceId, displayName, screen: `${resolution.width}x${resolution.height} ${shape}${isTouch ? " touch" : ""}`,
+      ...(detailed ? { buttons } : {}),
+    }));
+    return textResult(JSON.stringify({ total: devices.length, devices }));
+  } catch (error) {
+    return textResult(`Failed to list installed devices: ${error instanceof Error ? error.message : error}`, true);
   }
 }
 
@@ -355,70 +333,49 @@ export async function handleRunApp(args: {
   device_id?: string;
   wait_ms?: number;
   capture_after?: boolean;
-}): Promise<{
-  content: McpToolContent[];
-  isError?: boolean;
-}> {
+}, { run = runBridgeCommand, open = openWatch, appearWithinMs = 10_000 }: { run?: Native; open?: typeof openWatch; appearWithinMs?: number } = {}): Promise<ToolResult> {
   try {
     const sdkPaths = locateGarminSdk();
     const { deviceId } = resolveActiveDeviceProfile(args.device_id);
-    const resolvedPrgPath = path.resolve(args.prg_path);
     setActiveDeviceId(deviceId);
 
+    // With the old app gone, whatever shows next is the new one. Otherwise a failed launch
+    // would look like a success, with the old app still in the picture.
+    const closed = await stopApp(processManager, run);
+    const look = () => open(deviceId);
+    // The old app may take a moment to leave the screen.
+    const idle = (watch: Watch) => closed.stopped || closed.note ? waitForSettledScreen(() => watch.pixels()).then(({ frame }) => frame) : watch.pixels();
+    const before = args.wait_ms !== undefined ? undefined : await look()
+      .then(async (watch) => ({ title: watch.title, pixels: await idle(watch) }))
+      .catch(() => undefined);
+
     const result = await processManager.runAppInSimulator(sdkPaths, {
-      prgPath: resolvedPrgPath,
+      prgPath: path.resolve(args.prg_path),
       deviceId,
-      waitMs: args.wait_ms ?? 2500,
+      waitMs: args.wait_ms ?? appearWithinMs,
+      appeared: args.wait_ms === undefined ? (cancelled) => waitForApp(look, deviceId, before, cancelled) : undefined,
     });
 
-    const content: McpToolContent[] = [
-      {
-        type: "text",
-        text: JSON.stringify(
-          {
-            launched: result.launched,
-            startupConfirmed: result.startupConfirmed ?? false,
-            fatalError: result.fatalError,
-            deviceId: result.activeDeviceId,
-            initialLogs: result.initialLogs,
-          },
-          null,
-          2
-        ),
-      },
-    ];
+    const unseen = result.launched && args.wait_ms === undefined && !result.startupConfirmed;
+    const report = textResult(JSON.stringify({
+      launched: result.launched,
+      startupConfirmed: result.startupConfirmed ?? false,
+      fatalError: result.fatalError,
+      deviceId: result.activeDeviceId,
+      initialLogs: result.initialLogs,
+      note: unseen ? [`The screen did not change within ${appearWithinMs / 1000} s of launching.`, closed.appClosed ? undefined : closed.note].filter(Boolean).join(" ") : undefined,
+    }, null, 2), !result.launched);
 
     if (result.launched && args.capture_after !== false) {
       try {
-        // Allow simulator a brief moment to render first frame
-        await new Promise((r) => setTimeout(r, 400));
-        const screenshotResult = await captureAndFormatScreenshot({
-          view: "screen",
-          deviceId,
-        });
-        content.push(...screenshotResult.mcpContent);
-      } catch (screenshotErr: any) {
-        content.push({
-          type: "text",
-          text: `Note: App launched, but could not capture initial screenshot: ${screenshotErr?.message || screenshotErr}`,
-        });
+        report.content.push(...await captureSettled(await look(), undefined, { minMs: 0 }));
+      } catch (error) {
+        report.content.push({ type: "text", text: `Note: App launched, but could not capture initial screenshot: ${error instanceof Error ? error.message : error}` });
       }
     }
-
-    return {
-      content,
-      isError: !result.launched,
-    };
-  } catch (err: any) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Failed to run app in simulator: ${err?.message || err}`,
-        },
-      ],
-      isError: true,
-    };
+    return report;
+  } catch (error) {
+    return textResult(`Failed to run app in simulator: ${error instanceof Error ? error.message : error}`, true);
   }
 }
 

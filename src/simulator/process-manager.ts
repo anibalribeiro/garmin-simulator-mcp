@@ -29,11 +29,13 @@ export interface RunAppOptions {
   prgPath: string;
   deviceId: string;
   waitMs?: number;
+  /** Watches for the app to show, which ends the wait early. Must stop once `cancelled`. */
+  appeared?: (cancelled: () => boolean) => Promise<boolean>;
 }
 
 export interface RunAppResult {
   launched: boolean;
-  /** True only when the SDK printed an explicit deviceStarted/appStarted marker. */
+  /** True only when the app was seen on screen, or the SDK printed a deviceStarted/appStarted marker. */
   startupConfirmed?: boolean;
   activeDeviceId: string;
   initialLogs: string[];
@@ -556,17 +558,19 @@ export class SimulatorProcessManager {
         void killTree(child);
       };
 
-      const waitTimer = setTimeout(() => {
+      const conclude = (seen: boolean) => {
+        if (settled) return;
         // A last line without a line break counts too.
         for (const [source, line] of unfinished()) judge(source, line);
         if (settled) return;
         // Alive means the OS process has not exited; `killed` only tracks our own kill.
         const alive = this.activeProcess === child && child.exitCode === null && child.signalCode === null;
         this.appendLog("system", alive
-          ? `App startup inferred after ${waitMs}ms (process alive, no fatal output).`
+          ? seen ? "App is on screen." : `App startup inferred after ${waitMs}ms (process alive, no fatal output).`
           : `App failed to start within ${waitMs}ms.`);
-        finish(alive, false);
-      }, waitMs);
+        finish(alive, alive && seen);
+      };
+      const waitTimer = setTimeout(() => conclude(false), waitMs);
 
       const judge = (source: "stdout" | "stderr", line: string) => {
         if (!line) return;
@@ -585,6 +589,7 @@ export class SimulatorProcessManager {
         }
       };
       const unfinished = this.follow(child, this.appLogs, judge);
+      options.appeared?.(() => settled).then((seen) => { if (seen) conclude(true); }, () => {});
 
       child.on("error", (err: Error) => {
         const errorMsg = `Failed to spawn monkeydo: ${err.message}`;

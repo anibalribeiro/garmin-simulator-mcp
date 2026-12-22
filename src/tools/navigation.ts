@@ -11,12 +11,12 @@ import {
 } from "../simulator/bridge.js";
 import {
   bezelPointToScreenPoint,
-  captureAndFormatScreenshot,
+  actThenCapture,
   resolveDeviceOnScreen,
   toWatchPoint,
   watchPointToScreenPoint,
-  type McpToolContent,
 } from "./shared.js";
+import type { ToolResult } from "./define.js";
 import type { DeviceKeyMapping, DeviceProfile, Point } from "../types.js";
 
 /**
@@ -142,10 +142,8 @@ async function performButtonPress(options: {
   return { note, profile, keyMapping, holdDuration, method: "mouse", screenPoint };
 }
 
-/**
- * Tool handler: press_button
- */
-export async function handlePressButton(args: {
+/** Tool handler: press_button */
+export function handlePressButton(args: {
   button: string;
   hold?: boolean;
   hold_ms?: number;
@@ -153,262 +151,76 @@ export async function handlePressButton(args: {
   method?: "mouse" | "key";
   capture_after?: boolean;
   wait_ms?: number;
-}): Promise<{
-  content: McpToolContent[];
-  isError?: boolean;
-}> {
-  try {
-    const result = await performButtonPress({
-      button: args.button,
-      hold: args.hold,
-      hold_ms: args.hold_ms,
-      device_id: args.device_id,
-      method: args.method,
-    });
-
-    const statusText =
-      `Pressed button "${result.keyMapping.id}" on "${result.profile.deviceId}" ` +
-      `via ${result.method}${result.screenPoint ? ` at (${result.screenPoint.x}, ${result.screenPoint.y})` : ""} ` +
-      `(hold: ${result.holdDuration}ms).${result.note}`;
-
-    const content: McpToolContent[] = [
-      {
-        type: "text",
-        text: statusText,
-      },
-    ];
-
-    if (args.capture_after !== false) {
-      await new Promise((r) => setTimeout(r, args.wait_ms ?? 350));
-      const screenshotResult = await captureAndFormatScreenshot({
-        view: "screen",
-        deviceId: result.profile.deviceId,
-      });
-      content.push(...screenshotResult.mcpContent);
-    }
-
-    return {
-      content,
-    };
-  } catch (err: any) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Failed to press button "${args.button}": ${err?.message || err}`,
-        },
-      ],
-      isError: true,
-    };
-  }
+}): Promise<ToolResult> {
+  return actThenCapture(args, async () => {
+    const { keyMapping, profile, method, screenPoint, holdDuration, note } = await performButtonPress(args);
+    return `Pressed button "${keyMapping.id}" on "${profile.deviceId}" via ${method}` +
+      `${screenPoint ? ` at (${screenPoint.x}, ${screenPoint.y})` : ""} (hold: ${holdDuration}ms).${note}`;
+  }, `Failed to press button "${args.button}"`);
 }
 
-/**
- * Tool handler: press_button_sequence
- */
-export async function handlePressButtonSequence(args: {
-  steps: Array<{
-    button: string;
-    hold?: boolean;
-    hold_ms?: number;
-    wait_ms?: number;
-  }>;
+/** Tool handler: press_button_sequence */
+export function handlePressButtonSequence(args: {
+  steps: Array<{ button: string; hold?: boolean; hold_ms?: number; wait_ms?: number }>;
   device_id?: string;
   capture_after?: boolean;
-}): Promise<{
-  content: McpToolContent[];
-  isError?: boolean;
-}> {
-  try {
-    if (!args.steps || args.steps.length === 0) {
-      throw new Error("press_button_sequence requires at least one step.");
-    }
-
-    const executedSteps: string[] = [];
-    let lastDeviceId = args.device_id;
+}): Promise<ToolResult> {
+  return actThenCapture(args, async () => {
+    if (!args.steps?.length) throw new Error("press_button_sequence requires at least one step.");
+    const lines: string[] = [];
     let note = "";
-
-    for (let i = 0; i < args.steps.length; i++) {
-      const step = args.steps[i];
-      const result = await performButtonPress({
-        button: step.button,
-        hold: step.hold,
-        hold_ms: step.hold_ms,
-        device_id: args.device_id,
+    for (const [i, step] of args.steps.entries()) {
+      if (i > 0) await new Promise((resolve) => setTimeout(resolve, args.steps[i - 1].wait_ms ?? 300));
+      const result = await performButtonPress({ ...step, device_id: args.device_id }).catch((error: Error) => {
+        // Say how far it got: the steps before this one did happen.
+        throw new Error([`step ${i + 1} of ${args.steps.length}: ${error.message}`, ...lines].join("\n"));
       });
-      lastDeviceId = result.profile.deviceId;
       note = result.note;
-      executedSteps.push(
-        `Step ${i + 1}: pressed "${result.keyMapping.id}" (${result.holdDuration}ms)`
-      );
-
-      // Sleep between steps if there are subsequent steps
-      if (i < args.steps.length - 1) {
-        await new Promise((r) => setTimeout(r, step.wait_ms ?? 300));
-      }
+      lines.push(`Step ${i + 1}: pressed "${result.keyMapping.id}" (${result.holdDuration}ms)`);
     }
-
-    const summaryText =
-      `Executed button sequence (${args.steps.length} steps):\n` +
-      executedSteps.join("\n") + note.replace(" ", "\n");
-
-    const content: McpToolContent[] = [
-      {
-        type: "text",
-        text: summaryText,
-      },
-    ];
-
-    if (args.capture_after !== false) {
-      await new Promise((r) => setTimeout(r, 350));
-      const screenshotResult = await captureAndFormatScreenshot({
-        view: "screen",
-        deviceId: lastDeviceId,
-      });
-      content.push(...screenshotResult.mcpContent);
-    }
-
-    return {
-      content,
-    };
-  } catch (err: any) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Button sequence execution failed: ${err?.message || err}`,
-        },
-      ],
-      isError: true,
-    };
-  }
+    return [`Executed button sequence (${lines.length} steps):`, ...lines, ...(note ? [note.trim()] : [])].join("\n");
+  }, "Button sequence execution failed");
 }
 
-/**
- * Tool handler: tap_screen
- */
-export async function handleTapScreen(args: {
+/** Tool handler: tap_screen */
+export function handleTapScreen(args: {
   x: number;
   y: number;
   normalized?: boolean;
   device_id?: string;
   capture_after?: boolean;
   wait_ms?: number;
-}): Promise<{
-  content: McpToolContent[];
-  isError?: boolean;
-}> {
-  try {
-    const { profile, target: watchPt, note, watchToScreen } = await aim(args.device_id,
+}): Promise<ToolResult> {
+  return actThenCapture(args, async () => {
+    const { profile, target, note, watchToScreen } = await aim(args.device_id,
       (profile) => toWatchPoint(profile, args.x, args.y, args.normalized));
-    const screenPt = watchToScreen(watchPt);
-
-    await clickScreenPoint(screenPt.x, screenPt.y, 80);
-
-    const statusText =
-      `Tapped screen on "${profile.deviceId}" at display point (${watchPt.x}, ${watchPt.y})` +
-      ` [screen point (${screenPt.x}, ${screenPt.y})]` +
-      (!profile.display.isTouch ? " (Note: device display is not marked touch-enabled)" : "") +
-      `.${note}`;
-
-    const content: McpToolContent[] = [
-      {
-        type: "text",
-        text: statusText,
-      },
-    ];
-
-    if (args.capture_after !== false) {
-      await new Promise((r) => setTimeout(r, args.wait_ms ?? 350));
-      const screenshotResult = await captureAndFormatScreenshot({
-        view: "screen",
-        deviceId: profile.deviceId,
-      });
-      content.push(...screenshotResult.mcpContent);
-    }
-
-    return {
-      content,
-    };
-  } catch (err: any) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Failed to tap screen at (${args.x}, ${args.y}): ${err?.message || err}`,
-        },
-      ],
-      isError: true,
-    };
-  }
+    const point = watchToScreen(target);
+    await clickScreenPoint(point.x, point.y, 80);
+    return `Tapped screen on "${profile.deviceId}" at display point (${target.x}, ${target.y}) [screen point (${point.x}, ${point.y})]` +
+      `${profile.display.isTouch ? "" : " (Note: device display is not marked touch-enabled)"}.${note}`;
+  }, `Failed to tap screen at (${args.x}, ${args.y})`);
 }
 
-/**
- * Tool handler: swipe_screen
- */
-export async function handleSwipeScreen(args: {
+/** Tool handler: swipe_screen */
+export function handleSwipeScreen(args: {
   direction: "up" | "down" | "left" | "right";
   device_id?: string;
   capture_after?: boolean;
   wait_ms?: number;
-}): Promise<{
-  content: McpToolContent[];
-  isError?: boolean;
-}> {
-  try {
+}): Promise<ToolResult> {
+  return actThenCapture(args, async () => {
     const { profile, target: { startWatch, endWatch, durationMs }, note, watchToScreen } = await aim(args.device_id,
       (profile) => computeSwipePoints(profile, args.direction));
-    const startScreen = watchToScreen(startWatch);
-    const endScreen = watchToScreen(endWatch);
-
-    await dragScreenPoints(
-      startScreen.x,
-      startScreen.y,
-      endScreen.x,
-      endScreen.y,
-      durationMs
-    );
-
-    const statusText =
-      `Swiped ${args.direction} on "${profile.deviceId}" from display (${startWatch.x}, ${startWatch.y}) ` +
+    const start = watchToScreen(startWatch);
+    const end = watchToScreen(endWatch);
+    await dragScreenPoints(start.x, start.y, end.x, end.y, durationMs);
+    return `Swiped ${args.direction} on "${profile.deviceId}" from display (${startWatch.x}, ${startWatch.y}) ` +
       `to (${endWatch.x}, ${endWatch.y}) over ${durationMs}ms.${note}`;
-
-    const content: McpToolContent[] = [
-      {
-        type: "text",
-        text: statusText,
-      },
-    ];
-
-    if (args.capture_after !== false) {
-      await new Promise((r) => setTimeout(r, args.wait_ms ?? 350));
-      const screenshotResult = await captureAndFormatScreenshot({
-        view: "screen",
-        deviceId: profile.deviceId,
-      });
-      content.push(...screenshotResult.mcpContent);
-    }
-
-    return {
-      content,
-    };
-  } catch (err: any) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Failed to swipe screen ${args.direction}: ${err?.message || err}`,
-        },
-      ],
-      isError: true,
-    };
-  }
+  }, `Failed to swipe screen ${args.direction}`);
 }
 
-/**
- * Tool handler: hold_screen
- */
-export async function handleHoldScreen(args: {
+/** Tool handler: hold_screen */
+export function handleHoldScreen(args: {
   x: number;
   y: number;
   duration_ms?: number;
@@ -416,112 +228,36 @@ export async function handleHoldScreen(args: {
   device_id?: string;
   capture_after?: boolean;
   wait_ms?: number;
-}): Promise<{
-  content: McpToolContent[];
-  isError?: boolean;
-}> {
-  try {
-    const { profile, target: watchPt, note, watchToScreen } = await aim(args.device_id,
+}): Promise<ToolResult> {
+  return actThenCapture(args, async () => {
+    const { profile, target, note, watchToScreen } = await aim(args.device_id,
       (profile) => toWatchPoint(profile, args.x, args.y, args.normalized));
-    const screenPt = watchToScreen(watchPt);
-
+    const point = watchToScreen(target);
     const duration = args.duration_ms ?? 1000;
-    await clickScreenPoint(screenPt.x, screenPt.y, duration);
-
-    const statusText =
-      `Held screen touch on "${profile.deviceId}" at display (${watchPt.x}, ${watchPt.y}) ` +
-      `for ${duration}ms.${note}`;
-
-    const content: McpToolContent[] = [
-      {
-        type: "text",
-        text: statusText,
-      },
-    ];
-
-    if (args.capture_after !== false) {
-      await new Promise((r) => setTimeout(r, args.wait_ms ?? 350));
-      const screenshotResult = await captureAndFormatScreenshot({
-        view: "screen",
-        deviceId: profile.deviceId,
-      });
-      content.push(...screenshotResult.mcpContent);
-    }
-
-    return {
-      content,
-    };
-  } catch (err: any) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Failed to hold screen at (${args.x}, ${args.y}): ${err?.message || err}`,
-        },
-      ],
-      isError: true,
-    };
-  }
+    await clickScreenPoint(point.x, point.y, duration);
+    return `Held screen touch on "${profile.deviceId}" at display (${target.x}, ${target.y}) for ${duration}ms.${note}`;
+  }, `Failed to hold screen at (${args.x}, ${args.y})`);
 }
 
-/**
- * Tool handler: send_key
- */
-export async function handleSendKey(args: {
+/** Tool handler: send_key */
+export function handleSendKey(args: {
   key?: string;
   key_code?: number;
   hold_ms?: number;
   capture_after?: boolean;
   wait_ms?: number;
   device_id?: string;
-}): Promise<{
-  content: McpToolContent[];
-  isError?: boolean;
-}> {
-  try {
-    let keyCode = args.key_code;
-    if (keyCode === undefined && args.key) {
-      keyCode = getVirtualKeyCodeForButton(args.key);
-    }
+}): Promise<ToolResult> {
+  // Unlike the other tools, this one only takes a picture when asked to.
+  return actThenCapture({ ...args, capture_after: args.capture_after ?? false }, async () => {
+    const keyCode = args.key_code ?? (args.key ? getVirtualKeyCodeForButton(args.key) : undefined);
     if (keyCode === undefined) {
       throw new Error(
         `Invalid or unspecified key. Provide either a valid 'key_code' (e.g. 36 for Return) or 'key' (e.g. 'enter', 'esc', 'up', 'down', 'menu', 'space'). Provided: key=${args.key}, key_code=${args.key_code}`
       );
     }
-
     const holdDuration = args.hold_ms ?? 80;
     await sendKeyCode(keyCode, holdDuration);
-
-    const statusText = `Sent virtual keycode ${keyCode}${args.key ? ` ('${args.key}')` : ""} (hold: ${holdDuration}ms).`;
-    const content: McpToolContent[] = [
-      {
-        type: "text",
-        text: statusText,
-      },
-    ];
-
-    if (args.capture_after) {
-      await new Promise((r) => setTimeout(r, args.wait_ms ?? 350));
-      const screenshotResult = await captureAndFormatScreenshot({
-        view: "screen",
-        deviceId: args.device_id,
-      });
-      content.push(...screenshotResult.mcpContent);
-    }
-
-    return {
-      content,
-    };
-  } catch (err: any) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Failed to send key: ${err?.message || err}`,
-        },
-      ],
-      isError: true,
-    };
-  }
+    return `Sent virtual keycode ${keyCode}${args.key ? ` ('${args.key}')` : ""} (hold: ${holdDuration}ms).`;
+  }, "Failed to send key");
 }
-

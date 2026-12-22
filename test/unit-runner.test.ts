@@ -79,6 +79,27 @@ describe("runAppInSimulator", { concurrency: 3 }, () => {
     await manager.stopActiveApp();
   });
 
+  test("seeing the app on screen ends the wait and confirms the launch", async () => {
+    const { manager, sdk, prgPath } = await fake("seen", `setInterval(()=>{},1000);`);
+    const started = Date.now();
+    const result = await manager.runAppInSimulator(sdk, { prgPath, deviceId: "fenix847mm", waitMs: 8000, appeared: async () => { await new Promise((r) => setTimeout(r, 300)); return true; } });
+    assert.deepEqual([result.launched, result.startupConfirmed], [true, true]);
+    assert.ok(Date.now() - started < 4000);
+    await manager.stopActiveApp();
+  });
+
+  test("a failed launch wins over the screen, and stops the watching", async () => {
+    const { manager, sdk, prgPath } = await fake("refused", `console.log('Unable to launch'); setInterval(()=>{},1000);`);
+    let stopped = false;
+    const result = await manager.runAppInSimulator(sdk, { prgPath, deviceId: "fenix847mm", waitMs: 8000, appeared: async (cancelled) => {
+      while (!cancelled()) await new Promise((r) => setTimeout(r, 20));
+      stopped = true;
+      return false;
+    } });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual([result.launched, stopped], [false, true]);
+  });
+
   test("an explicit startup marker sets startupConfirmed", async () => {
     const { manager, result } = await launch("marked", `console.log('appStarted'); setInterval(()=>{},1000);`, 5000);
     assert.equal(result.launched, true);

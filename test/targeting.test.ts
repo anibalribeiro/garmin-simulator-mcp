@@ -11,7 +11,12 @@ import { processManager, SimulatorProcessManager } from "../src/simulator/proces
 import { handleBuildApp, handleRunApp, handleRunUnitTests, handleSetActiveDevice } from "../src/tools/lifecycle.js";
 import { deviceFromWindowTitle, getActiveDeviceId, setActiveDeviceId, toWatchPoint } from "../src/tools/shared.js";
 import { restoreAppFiles, snapshotAppFiles } from "../src/tools/testing.js";
+import sharp from "sharp";
+import { FakeSimulator, REAL_MENU } from "./support/fake-simulator.js";
 import { createSdkRoot } from "./support/sdk-root.js";
+
+// run_app closes the app on the watch first. A test must never do that to a simulator someone is using.
+const noSimulator = async () => ({ ok: false, error: "not running" });
 
 let sdk: Awaited<ReturnType<typeof createSdkRoot>>;
 let project: string;
@@ -27,7 +32,7 @@ test("the device run last is active, also after set_active_device", async () => 
   const prg = path.join(project, "app.prg");
   await fs.writeFile(prg, "");
   await handleSetActiveDevice({ device_id: "testround" });
-  await handleRunApp({ prg_path: prg, device_id: "testsquare", wait_ms: 200, capture_after: false });
+  await handleRunApp({ prg_path: prg, device_id: "testsquare", wait_ms: 200, capture_after: false }, { run: noSimulator });
   assert.equal(getActiveDeviceId(), "testsquare");
   await handleRunUnitTests({ prg_path: prg, device_id: "testround", timeout_ms: 2000 });
   assert.equal(getActiveDeviceId(), "testround");
@@ -35,10 +40,41 @@ test("the device run last is active, also after set_active_device", async () => 
   assert.equal(getActiveDeviceId(), "testsquare");
 });
 
+// Windows starts monkeydo through Java; there unit-runner.test.ts covers the same path.
+test("run_app closes the old app, then shows the new one or says nothing appeared", { skip: process.platform === "win32" }, async () => {
+  const prg = path.join(project, "app.prg");
+  await fs.writeFile(prg, "");
+  const monkeydo = locateGarminSdk().monkeydoPath;
+  const original = await fs.readFile(monkeydo);
+  await fs.writeFile(monkeydo, `#!${process.execPath}\nsetTimeout(() => {}, 15000);\n`);
+  try {
+    const fake = new FakeSimulator(REAL_MENU.map((entry) => ({ ...entry })));
+    let shown = 0;
+    const open = async () => ({ deviceId: "testround", title: "Round", width: 1, height: 1, pixels: async () => Buffer.from([shown, shown, shown]) });
+    const run = async (appears: boolean) => {
+      shown = 7; // the old app
+      fake.find("File", "Kill App").onPress = () => { shown = 0; if (appears) setTimeout(() => { shown = 9; }, 900); };
+      const result = await handleRunApp({ prg_path: prg, device_id: "testround" }, { run: fake.run, open, appearWithinMs: 1500 });
+      return { report: JSON.parse((result.content[0] as { text: string }).text), image: result.content[1] as { data: string } };
+    };
+    const good = await run(true);
+    assert.deepEqual(fake.presses(), [["File", "Kill App"]]);
+    assert.deepEqual([good.report.launched, good.report.startupConfirmed, good.report.note], [true, true, undefined]);
+    assert.deepEqual([...(await sharp(Buffer.from(good.image.data, "base64")).removeAlpha().raw().toBuffer())], [9, 9, 9]);
+
+    const nothing = await run(false);
+    assert.equal(nothing.report.startupConfirmed, false);
+    assert.match(nothing.report.note, /screen did not change/);
+  } finally {
+    await processManager.stopActiveApp();
+    await fs.writeFile(monkeydo, original);
+  }
+});
+
 test("an unknown device is refused before anything runs and stays inactive", async () => {
   setActiveDeviceId("testround");
   const { cursor } = processManager.appLogs;
-  const result = await handleRunApp({ prg_path: path.join(project, "app.prg"), device_id: "nosuchwatch", capture_after: false });
+  const result = await handleRunApp({ prg_path: path.join(project, "app.prg"), device_id: "nosuchwatch", capture_after: false }, { run: noSimulator });
   assert.equal(result.isError, true);
   assert.match(JSON.stringify(result.content), /nosuchwatch/);
   assert.equal(getActiveDeviceId(), "testround");

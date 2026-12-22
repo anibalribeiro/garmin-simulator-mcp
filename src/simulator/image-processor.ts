@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 import type {
   DeviceProfile,
   ProcessedScreenshot,
@@ -110,132 +110,81 @@ export function generateAnnotationOverlay(
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${bezelW}" height="${bezelH}" viewBox="0 0 ${bezelW} ${bezelH}">${elements.join("\n")}</svg>`;
 }
 
-/**
- * Processes a raw window screenshot captured from ConnectIQ.app:
- * 1. Analyzes Retina scale factor (e.g. 2x vs 1x).
- * 2. Crops to client canvas area (bezel) and normalizes to 1x logical coordinates.
- * 3. Renders the requested view mode:
- *    - "screen": tightly cropped to the watch display area (1:1 with tap_screen coordinates).
- *    - "bezel": full 1x simulator bezel.
- *    - "annotated": bezel overlaid with SVG button hitboxes and screen coordinate ticks.
- * 4. Optionally saves the image to disk.
- */
-export async function processSimulatorScreenshot(params: {
+export interface WindowCapture {
   rawWindowPng: Buffer;
   windowBounds: Rect;
   contentOffset?: { x: number; y: number };
   windowScale?: number;
   profile: DeviceProfile;
+}
+
+/**
+ * Cuts the simulator's watch picture out of a window capture at 1x, whatever the screen's
+ * scale. Further steps can be chained on, so the picture is decoded and encoded only once.
+ */
+async function cropToBezel(capture: WindowCapture): Promise<{ image: Sharp; width: number; height: number }> {
+  const { rawWindowPng, windowBounds, profile } = capture;
+  const metadata = await sharp(rawWindowPng).metadata();
+  const imageWidth = metadata.width ?? windowBounds.width;
+  const imageHeight = metadata.height ?? windowBounds.height;
+  const scaleX = imageWidth / (windowBounds.width || 1);
+  const scaleY = imageHeight / (windowBounds.height || 1);
+
+  const known = capture.windowScale && capture.contentOffset ? { origin: capture.contentOffset, scale: capture.windowScale } : undefined;
+  const origin = known?.origin ?? computeCanvasOrigin(windowBounds, profile.bezelDimensions);
+  const deviceScale = known?.scale ?? 1;
+  const width = profile.bezelDimensions?.width ?? windowBounds.width;
+  const height = profile.bezelDimensions?.height ?? Math.max(1, windowBounds.height - origin.y);
+
+  const left = Math.max(0, Math.min(Math.round(origin.x * scaleX), imageWidth - 1));
+  const top = Math.max(0, Math.min(Math.round(origin.y * scaleY), imageHeight - 1));
+  const region = {
+    left, top,
+    width: Math.max(1, Math.min(Math.round(width * scaleX * deviceScale), imageWidth - left)),
+    height: Math.max(1, Math.min(Math.round(height * scaleY * deviceScale), imageHeight - top)),
+  };
+  return { image: sharp(rawWindowPng).extract(region).resize(width, height, { fit: "fill" }), width, height };
+}
+
+/** The watch's display within the bezel picture. */
+function displayRegion(profile: DeviceProfile, bezel: { width: number; height: number }) {
+  const { x, y, width, height } = profile.display.location;
+  const left = Math.max(0, Math.min(x, bezel.width - 1));
+  const top = Math.max(0, Math.min(y, bezel.height - 1));
+  return { left, top, width: Math.max(1, Math.min(width, bezel.width - left)), height: Math.max(1, Math.min(height, bezel.height - top)) };
+}
+
+/** The display's pixels as raw RGB, for comparing one moment with another. */
+export async function readDisplayPixels(capture: WindowCapture): Promise<Buffer> {
+  const bezel = await cropToBezel(capture);
+  return bezel.image.extract(displayRegion(capture.profile, bezel)).removeAlpha().raw().toBuffer();
+}
+
+/**
+ * Renders a window capture as one of the views:
+ * - "screen": the watch's display only, matching tap_screen coordinates.
+ * - "bezel": the whole simulated watch.
+ * - "annotated": the watch with its buttons and coordinate ticks drawn on top.
+ */
+export async function processSimulatorScreenshot(params: WindowCapture & {
   view: ScreenshotViewMode;
   savePath?: string;
 }): Promise<ProcessedScreenshot> {
-  const { rawWindowPng, windowBounds, profile, view, savePath } = params;
-
-  // 1. Inspect image dimensions to compute Retina scale factor
-  const metadata = await sharp(rawWindowPng).metadata();
-  const imgW = metadata.width ?? windowBounds.width;
-  const imgH = metadata.height ?? windowBounds.height;
-
-  const scaleX = imgW / (windowBounds.width || 1);
-  const scaleY = imgH / (windowBounds.height || 1);
-
-  // 2. Compute canvas origin and 1x bezel dimensions
-  const canvasOrigin = params.windowScale && params.contentOffset ? params.contentOffset : computeCanvasOrigin(windowBounds, profile.bezelDimensions);
-  const bezelW = profile.bezelDimensions?.width ?? windowBounds.width;
-  const bezelH =
-    profile.bezelDimensions?.height ??
-    Math.max(1, windowBounds.height - canvasOrigin.y);
-
-  // 3. Extract bezel region in raw pixel coordinates
-  let rawLeft = Math.round(canvasOrigin.x * scaleX);
-  let rawTop = Math.round(canvasOrigin.y * scaleY);
-  const deviceScale = params.windowScale && params.contentOffset ? params.windowScale : 1;
-  let rawWidth = Math.round(bezelW * scaleX * deviceScale);
-  let rawHeight = Math.round(bezelH * scaleY * deviceScale);
-
-  // Clamp within raw image boundaries
-  rawLeft = Math.max(0, Math.min(rawLeft, imgW - 1));
-  rawTop = Math.max(0, Math.min(rawTop, imgH - 1));
-  rawWidth = Math.max(1, Math.min(rawWidth, imgW - rawLeft));
-  rawHeight = Math.max(1, Math.min(rawHeight, imgH - rawTop));
-
-  // Extract and resize to 1x logical bezel size
-  const bezel1xBuffer = await sharp(rawWindowPng)
-    .extract({
-      left: rawLeft,
-      top: rawTop,
-      width: rawWidth,
-      height: rawHeight
-    })
-    .resize(bezelW, bezelH, { fit: "fill" })
-    .png()
-    .toBuffer();
-
-  let finalBuffer: Buffer;
-  let finalWidth: number;
-  let finalHeight: number;
-
-  switch (view) {
-    case "screen": {
-      const disp = profile.display.location;
-      const cropLeft = Math.max(0, Math.min(disp.x, bezelW - 1));
-      const cropTop = Math.max(0, Math.min(disp.y, bezelH - 1));
-      const cropWidth = Math.max(1, Math.min(disp.width, bezelW - cropLeft));
-      const cropHeight = Math.max(1, Math.min(disp.height, bezelH - cropTop));
-
-      finalBuffer = await sharp(bezel1xBuffer)
-        .extract({
-          left: cropLeft,
-          top: cropTop,
-          width: cropWidth,
-          height: cropHeight
-        })
-        .png()
-        .toBuffer();
-
-      finalWidth = cropWidth;
-      finalHeight = cropHeight;
-      break;
-    }
-
-    case "bezel": {
-      finalBuffer = bezel1xBuffer;
-      finalWidth = bezelW;
-      finalHeight = bezelH;
-      break;
-    }
-
-    case "annotated": {
-      const svg = generateAnnotationOverlay(profile, bezelW, bezelH);
-      finalBuffer = await sharp(bezel1xBuffer)
-        .composite([{ input: Buffer.from(svg), top: 0, left: 0 }])
-        .png()
-        .toBuffer();
-
-      finalWidth = bezelW;
-      finalHeight = bezelH;
-      break;
-    }
-
-    default: {
-      const exhaustiveCheck: never = view;
-      throw new Error(`Unsupported screenshot view mode: ${exhaustiveCheck}`);
-    }
+  const { profile, view, savePath } = params;
+  const bezel = await cropToBezel(params);
+  let { image, width, height } = bezel;
+  if (view === "screen") {
+    const region = displayRegion(profile, bezel);
+    ({ width, height } = region);
+    image = image.extract(region);
+  } else if (view === "annotated") {
+    image = image.composite([{ input: Buffer.from(generateAnnotationOverlay(profile, width, height)), top: 0, left: 0 }]);
   }
+  const png = await image.png().toBuffer();
 
-  // 4. Save to disk if requested
   if (savePath) {
-    const parentDir = path.dirname(savePath);
-    await fs.promises.mkdir(parentDir, { recursive: true });
-    await fs.promises.writeFile(savePath, finalBuffer);
+    await fs.promises.mkdir(path.dirname(savePath), { recursive: true });
+    await fs.promises.writeFile(savePath, png);
   }
-
-  return {
-    base64Png: finalBuffer.toString("base64"),
-    width: finalWidth,
-    height: finalHeight,
-    view,
-    deviceId: profile.deviceId,
-    savedPath: savePath
-  };
+  return { base64Png: png.toString("base64"), width, height, view, deviceId: profile.deviceId, savedPath: savePath };
 }

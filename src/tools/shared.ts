@@ -13,7 +13,10 @@ import {
   getWindowInfo,
   captureRawWindowPng,
 } from "../simulator/bridge.js";
-import { processSimulatorScreenshot } from "../simulator/image-processor.js";
+import { processSimulatorScreenshot, readDisplayPixels, type WindowCapture } from "../simulator/image-processor.js";
+import { waitForSettledScreen, type SettleOptions } from "../simulator/settle.js";
+import { textResult, type ToolResult } from "./define.js";
+import sharp from "sharp";
 
 let activeDeviceId: string | undefined;
 
@@ -154,11 +157,89 @@ export type McpToolContent =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string };
 
+/** The simulator's window and the watch it shows. */
+async function findWatch(deviceId?: string) {
+  const window = await getWindowInfo();
+  if (!window.running || !window.windowId || !window.bounds) {
+    throw new Error(
+      "Connect IQ simulator window is not running or not visible. Launch the simulator first using launch_simulator."
+    );
+  }
+  const { windowId, bounds, scale, contentOffset } = window;
+  const { profile, note } = resolveDeviceOnScreen(window, deviceId);
+  const capture = async (): Promise<WindowCapture> =>
+    ({ rawWindowPng: await captureRawWindowPng(windowId, scale), windowBounds: bounds, contentOffset, windowScale: scale, profile });
+  return { profile, note, title: window.title, capture };
+}
+
+/** The display of the watch on screen, readable again and again. */
+export interface Watch {
+  deviceId: string;
+  width: number;
+  height: number;
+  title?: string;
+  note?: string;
+  /** Raw RGB pixels, width x height. */
+  pixels(): Promise<Buffer>;
+}
+
+export async function openWatch(deviceId?: string): Promise<Watch> {
+  const { profile, note, title, capture } = await findWatch(deviceId);
+  const { width, height } = profile.display.location;
+  return { deviceId: profile.deviceId, width, height, title, note, pixels: async () => readDisplayPixels(await capture()) };
+}
+
+export const pngFromPixels = (pixels: Buffer, { width, height }: { width: number; height: number }) =>
+  sharp(pixels, { raw: { width, height, channels: 3 } }).png().toBuffer();
+
+function screenshotContent(png: string, { deviceId, view, width, height, savedPath }: Omit<ProcessedScreenshot, "base64Png">, notes: Array<string | undefined>): McpToolContent[] {
+  const text = `Garmin simulator screenshot captured [device: ${deviceId}, view: ${view}, dimensions: ${width}x${height}px` +
+    `${savedPath ? `, saved: ${savedPath}` : ""}].`;
+  return [{ type: "image", data: png, mimeType: "image/png" }, { type: "text", text: [text, ...notes].filter(Boolean).join(" ") }];
+}
+
+/** Waits for the display to settle, or exactly `waitMs`, and shows it. */
+export async function captureSettled(watch: Watch, waitMs?: number, options?: SettleOptions): Promise<McpToolContent[]> {
+  let frame: Buffer, settled = true;
+  if (waitMs === undefined) {
+    ({ frame, settled } = await waitForSettledScreen(() => watch.pixels(), options));
+  } else {
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    frame = await watch.pixels();
+  }
+  return screenshotContent((await pngFromPixels(frame, watch)).toString("base64"), { ...watch, view: "screen" },
+    [settled ? undefined : "The screen was still changing.", watch.note]);
+}
+
 /**
- * Captures a screenshot from the running Connect IQ simulator window, processes it
- * into the requested view mode ("screen", "bezel", or "annotated"), and formats it
- * as MCP content blocks (image block + concise text summary).
+ * Does something to the simulator, then shows the result once the screen settles. Every
+ * tool that acts and then looks goes through here.
  */
+export async function actThenCapture(
+  args: { wait_ms?: number; capture_after?: boolean; device_id?: string },
+  act: () => Promise<string>,
+  failure: string,
+  open: (deviceId?: string) => Promise<Watch> = openWatch
+): Promise<ToolResult> {
+  let said: string;
+  try {
+    said = await act();
+  } catch (error) {
+    return textResult(`${failure}: ${error instanceof Error ? error.message : error}`, true);
+  }
+  const content: McpToolContent[] = [{ type: "text", text: said }];
+  if (args.capture_after !== false) {
+    try {
+      content.push(...await captureSettled(await open(args.device_id), args.wait_ms));
+    } catch (error) {
+      // The action itself worked, so this is not a failure of the tool.
+      content.push({ type: "text", text: `No screenshot: ${error instanceof Error ? error.message : error}` });
+    }
+  }
+  return { content };
+}
+
+/** Takes one screenshot, in any view, without waiting. */
 export async function captureAndFormatScreenshot(options?: {
   view?: ScreenshotViewMode;
   deviceId?: string;
@@ -167,46 +248,7 @@ export async function captureAndFormatScreenshot(options?: {
   screenshot: ProcessedScreenshot;
   mcpContent: McpToolContent[];
 }> {
-  const windowInfo = await getWindowInfo();
-
-  if (!windowInfo.running || !windowInfo.windowId || !windowInfo.bounds) {
-    throw new Error(
-      "Connect IQ simulator window is not running or not visible. Launch the simulator first using launch_simulator."
-    );
-  }
-
-  const { profile, note } = resolveDeviceOnScreen(windowInfo, options?.deviceId);
-  const rawWindowPng = await captureRawWindowPng(windowInfo.windowId, windowInfo.scale);
-
-  const screenshot = await processSimulatorScreenshot({
-    rawWindowPng,
-    windowBounds: windowInfo.bounds,
-    contentOffset: windowInfo.contentOffset,
-    windowScale: windowInfo.scale,
-    profile,
-    view: options?.view ?? "screen",
-    savePath: options?.savePath,
-  });
-
-  const metadataText =
-    `Garmin simulator screenshot captured [device: ${screenshot.deviceId}, ` +
-    `view: ${screenshot.view}, dimensions: ${screenshot.width}x${screenshot.height}px` +
-    `${screenshot.savedPath ? `, saved: ${screenshot.savedPath}` : ""}].${note ? ` ${note}` : ""}`;
-
-  const mcpContent: McpToolContent[] = [
-    {
-      type: "image",
-      data: screenshot.base64Png,
-      mimeType: "image/png",
-    },
-    {
-      type: "text",
-      text: metadataText,
-    },
-  ];
-
-  return {
-    screenshot,
-    mcpContent,
-  };
+  const { note, capture } = await findWatch(options?.deviceId);
+  const screenshot = await processSimulatorScreenshot({ ...await capture(), view: options?.view ?? "screen", savePath: options?.savePath });
+  return { screenshot, mcpContent: screenshotContent(screenshot.base64Png, screenshot, [note]) };
 }

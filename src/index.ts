@@ -95,6 +95,8 @@ export function createServer(session: Session = defaultSession): McpServer {
         .boolean()
         .optional()
         .describe("Only return touchscreen-enabled devices"),
+      details: z.boolean().optional()
+        .describe("Include button names; on by default for 5 or fewer matches"),
     },
     async (args) => handleListDevices(args)
   );
@@ -163,7 +165,7 @@ export function createServer(session: Session = defaultSession): McpServer {
       wait_ms: waitMs
         .optional()
         .describe(
-          "Milliseconds to wait for app launch and initial log output (default: 2500)"
+          "Wait exactly this long after launching. By default it waits until the app shows, up to 10 seconds"
         ),
       capture_after: z
         .boolean()
@@ -247,7 +249,7 @@ export function createServer(session: Session = defaultSession): McpServer {
       wait_ms: waitMs
         .optional()
         .describe(
-          "Milliseconds to wait after button press before capturing screenshot (default: 350)"
+          "Wait exactly this long before the screenshot. By default it waits until the screen settles, up to 0.9 seconds"
         ),
     },
     async (args) => handlePressButton(args)
@@ -311,7 +313,7 @@ export function createServer(session: Session = defaultSession): McpServer {
       wait_ms: waitMs
         .optional()
         .describe(
-          "Milliseconds to wait after key press before capturing screenshot (default: 350)"
+          "Wait exactly this long before the screenshot. By default it waits until the screen settles, up to 0.9 seconds"
         ),
       device_id: z
         .string()
@@ -354,7 +356,7 @@ export function createServer(session: Session = defaultSession): McpServer {
       wait_ms: waitMs
         .optional()
         .describe(
-          "Milliseconds to wait after tap before capturing screenshot (default: 350)"
+          "Wait exactly this long before the screenshot. By default it waits until the screen settles, up to 0.9 seconds"
         ),
     },
     async (args) => handleTapScreen(args)
@@ -382,7 +384,7 @@ export function createServer(session: Session = defaultSession): McpServer {
       wait_ms: waitMs
         .optional()
         .describe(
-          "Milliseconds to wait after swipe before capturing screenshot (default: 350)"
+          "Wait exactly this long before the screenshot. By default it waits until the screen settles, up to 0.9 seconds"
         ),
     },
     async (args) => handleSwipeScreen(args)
@@ -420,7 +422,7 @@ export function createServer(session: Session = defaultSession): McpServer {
       wait_ms: waitMs
         .optional()
         .describe(
-          "Milliseconds to wait after touch before capturing screenshot (default: 350)"
+          "Wait exactly this long before the screenshot. By default it waits until the screen settles, up to 0.9 seconds"
         ),
     },
     async (args) => handleHoldScreen(args)
@@ -501,7 +503,7 @@ export function createServer(session: Session = defaultSession): McpServer {
       wait_ms: waitMs
         .optional()
         .describe(
-          "Milliseconds to wait after menu click before capturing screenshot (default: 400)"
+          "Wait exactly this long before the screenshot. By default it waits until the screen settles, up to 0.9 seconds"
         ),
     },
     async (args) => handleTriggerMenuAction(args)
@@ -526,7 +528,7 @@ export function createServer(session: Session = defaultSession): McpServer {
       wait_ms: waitMs
         .optional()
         .describe(
-          "Milliseconds to wait before capturing screenshot (default: 400)"
+          "Wait exactly this long before the screenshot. By default it waits until the screen settles, up to 0.9 seconds"
         ),
     },
     async (args) => handleSetGlanceMode(args)

@@ -9,6 +9,12 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * replacing themselves with it, so each tool gets its own process group for killTree().
  */
 export function spawnSdkTool(tool: string, args: string[], options: { cwd?: string } = {}): ChildProcess {
+  const child = startTool(tool, args, options);
+  child.once("close", () => closed.add(child));
+  return child;
+}
+
+function startTool(tool: string, args: string[], options: { cwd?: string }): ChildProcess {
   if (!windows || !/monkey(c|do)\.bat$/i.test(tool)) return spawn(tool, args, { ...options, detached: !windows, windowsHide: true });
   const bin = path.dirname(tool);
   const jar = path.join(bin, "monkeybrains.jar");
@@ -38,9 +44,12 @@ async function groupGone(pid: number, withinMs: number): Promise<boolean> {
   return true;
 }
 
-/** Waits for the last buffered output, so nothing is logged after a stop. */
-function outputEnded(child: ChildProcess, withinMs: number): Promise<void> {
-  if ([child.stdout, child.stderr].every((stream) => !stream || stream.destroyed)) return Promise.resolve();
+/** Tools whose "close" event has fired: ended, with all their output delivered. */
+const closed = new WeakSet<ChildProcess>();
+
+/** Waits for the close event, so nothing is logged after a stop. Its streams can end a little earlier. */
+function whenClosed(child: ChildProcess, withinMs: number): Promise<void> {
+  if (closed.has(child)) return Promise.resolve();
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, withinMs);
     child.once("close", () => { clearTimeout(timer); resolve(); });
@@ -57,7 +66,7 @@ export async function killTree(child: ChildProcess, graceMs = 1000): Promise<voi
     signalGroup(pid, "SIGKILL");
     await groupGone(pid, 1000);
   }
-  await outputEnded(child, 500);
+  await whenClosed(child, 1000);
 }
 
 /** The same, for process exit, where nothing asynchronous can run any more. */

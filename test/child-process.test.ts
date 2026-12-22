@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, test } from "node:test";
+import { killTree } from "../src/simulator/child-process.js";
 import { SimulatorProcessManager } from "../src/simulator/process-manager.js";
 import type { GarminSdkPaths } from "../src/types.js";
 
@@ -104,4 +107,14 @@ test("dispose ends every launcher at once, for process exit", async () => {
   manager.dispose();
   for (let i = 0; i < 40 && alive(pid); i++) await sleep(25);
   assert.equal(alive(pid), false);
+});
+
+test("killTree waits for the close event, even when the output streams ended before it", async () => {
+  const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await once(gone, "close");
+  const child = Object.assign(new EventEmitter(), { pid: gone.pid, stdout: { destroyed: true }, stderr: { destroyed: true } }) as unknown as ChildProcess;
+  let closed = false;
+  setTimeout(() => { closed = true; child.emit("close", 1, null); }, 200);
+  await killTree(child);
+  assert.equal(closed, true);
 });

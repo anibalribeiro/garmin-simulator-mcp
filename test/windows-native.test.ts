@@ -7,6 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { helperCommand } from "../src/simulator/bridge.js";
+import { editDialog } from "../src/simulator/dialog-fields.js";
 import { closeDialog, listDialogs } from "../src/simulator/dialogs.js";
 import { listMenu, pressMenu } from "../src/simulator/menu.js";
 import { NativeHelper } from "../src/simulator/native-helper.js";
@@ -120,13 +121,24 @@ async function run() {
       ["File", true, false, true], ["File > View Memory", true, false, false],
       ["Settings", true, false, true], ["Settings > BLE", true, false, true],
       ["Settings > BLE > Not Connected", true, true, false], ["Settings > BLE > Connected", true, false, false],
-      ["Settings > Do Not Disturb", true, false, false],
+      ["Settings > Do Not Disturb", true, false, false], ["Settings > Set Battery Status", true, false, false],
       ["Simulation", true, false, true], ["Simulation > Complications", false, false, false],
     ]);
     const connected = await pressMenu(["Settings", "BLE", "Connected"], undefined, bridge);
     assert.deepEqual([connected.item.path.at(-1), connected.verified, connected.item.checked], ["Connected", true, true]);
     assert.equal((await pressMenu(["Settings", "Do Not Disturb"], { checked: true }, bridge)).item.checked, true);
     console.log("PASS lists menus with their state and reads presses back");
+
+    const wanted = { "Battery Percentage": 42.5, "Battery Charging": true, "Event Type": "Sleep Event", Date: "2026-03-04T05:06:07" };
+    const edited = await editDialog(["Settings", "Set Battery Status"], wanted, undefined, bridge);
+    assert.deepEqual(edited.before, { "Battery Percentage": 50, "Battery Charging": false, "Event Type": "Temporal Event", Date: new Date("2020-01-31T10:00:00").toISOString().replace(".000", "") });
+    assert.deepEqual(edited.after, { ...wanted, Date: new Date(wanted.Date).toISOString().replace(".000", "") });
+    const [received] = await listDialogs(bridge);
+    assert.deepEqual(received.text, ["42.5 True Sleep Event 2026-03-04 05:06:07"], "the program must receive the values, not just show them");
+    await closeDialog(received, bridge);
+    await assert.rejects(editDialog(["Settings", "Set Battery Status"], { "Event Type": "Lunch" }, undefined, bridge), /Temporal Event, Sleep Event, Wake Event/);
+    assert.deepEqual(await listDialogs(bridge), [], "a refused edit must close the dialog");
+    console.log("PASS fills a dialog by label, and the program receives the values");
 
     const memory = await pressMenu(["File", "View Memory"], undefined, bridge);
     assert.deepEqual(memory.dialogs.map(({ title, text }) => ({ title, text })), [{ title: "Active Memory", text: ["Peak Memory: 13.6kB"] }], JSON.stringify(memory.dialogs[0]?.node));

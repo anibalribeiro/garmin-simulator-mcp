@@ -515,6 +515,9 @@ struct TreeReader {
             else if let date = value as? Date { node[key] = ISO8601DateFormatter().string(from: date) }
         }
         let role = node["AXRole"] as? String ?? ""
+        if role == "AXTable" || role == "AXOutline", let rows = axAttribute(element, kAXSelectedRowsAttribute as String) as? [AXUIElement] {
+            node["AXValue"] = rows.first.map(itemText) ?? ""
+        }
         if !role.hasPrefix("AXMenu"), let frame = frame(element) { node["AXFrame"] = frame }
         var actions: CFArray?
         if AXUIElementCopyActionNames(element, &actions) == .success, let names = actions { node["actions"] = names }
@@ -556,12 +559,68 @@ func handleDialogs() {
 
 /// Leaves a window without applying it: its close button, else Cancel, else its only way out.
 func closeWindow(_ window: AXUIElement) -> AXError {
-    for name in [kAXCloseButtonAttribute, kAXCancelButtonAttribute] {
-        if let button = axAttribute(window, name as String) { return AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) }
+    let press = { (button: AXUIElement) -> AXError in
+        AXUIElementSetMessagingTimeout(button, 1)
+        return AXUIElementPerformAction(button, kAXPressAction as CFString)
     }
-    if let cancel = findButton(window, title: "Cancel") { return AXUIElementPerformAction(cancel, kAXPressAction as CFString) }
+    for name in [kAXCloseButtonAttribute, kAXCancelButtonAttribute] {
+        if let button = axAttribute(window, name as String) { return press(button as! AXUIElement) }
+    }
+    if let cancel = findButton(window, title: "Cancel") { return press(cancel) }
     let titled = getAXChildren(element: window).filter { axAttribute($0, kAXRoleAttribute as String) as? String == "AXButton" && getAXTitle(element: $0) != nil }
-    return titled.count == 1 ? AXUIElementPerformAction(titled[0], kAXPressAction as CFString) : .actionUnsupported
+    return titled.count == 1 ? press(titled[0]) : .actionUnsupported
+}
+
+func role(_ element: AXUIElement) -> String { return axAttribute(element, kAXRoleAttribute as String) as? String ?? "" }
+
+/// The first element with one of the roles, the element itself included.
+func descendant(_ element: AXUIElement, _ roles: [String], _ depth: Int = 0) -> AXUIElement? {
+    if roles.contains(role(element)) { return element }
+    if depth > 6 { return nil }
+    for child in getAXChildren(element: element) { if let found = descendant(child, roles, depth + 1) { return found } }
+    return nil
+}
+
+/// What a menu item or a row of a list says.
+func itemText(_ item: AXUIElement) -> String {
+    if let title = getAXTitle(element: item), !title.isEmpty { return title }
+    guard let text = descendant(item, ["AXTextField", "AXStaticText"]) else { return "" }
+    return axAttribute(text, kAXValueAttribute as String) as? String ?? ""
+}
+
+/// Opens a control's choices and gives them time to appear.
+func waitForChoices(_ find: () -> AXUIElement?) -> AXUIElement? {
+    for _ in 0..<20 {
+        if let found = find() { return found }
+        pause(0.05)
+    }
+    return nil
+}
+
+/// Picks an entry of a pop-up button, combo box or list. When there is no such entry, the answer lists the ones there are.
+func choose(_ element: AXUIElement, _ wanted: String) {
+    let combo = role(element) == "AXComboBox", popUp = role(element) == "AXPopUpButton"
+    if combo { AXUIElementSetAttributeValue(element, kAXExpandedAttribute as CFString, kCFBooleanTrue) }
+    if popUp { AXUIElementPerformAction(element, kAXPressAction as CFString) }
+    let list = waitForChoices { descendant(element, popUp ? ["AXMenu"] : ["AXList", "AXTable", "AXOutline"]) }
+    let close = {
+        if combo { AXUIElementSetAttributeValue(element, kAXExpandedAttribute as CFString, kCFBooleanFalse) }
+        if popUp, let menu = descendant(element, ["AXMenu"]) { AXUIElementPerformAction(menu, kAXCancelAction as CFString) }
+        pause(0.1)
+    }
+    guard let list = list else { close(); printJSON(["ok": false, "error": "The choices did not open"]); return }
+    let items = getAXChildren(element: list).filter { !itemText($0).isEmpty }
+    guard let item = items.first(where: { itemText($0) == wanted }) else {
+        let choices = items.map(itemText)
+        close()
+        printJSON(["ok": false, "error": "\"\(wanted)\" is not one of the choices", "choices": choices]); return
+    }
+    let result = popUp ? AXUIElementPerformAction(item, kAXPressAction as CFString)
+        : combo ? AXUIElementSetAttributeValue(list, kAXSelectedChildrenAttribute as CFString, [item] as CFArray)
+        : AXUIElementSetAttributeValue(item, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+    close()
+    printJSON(result == .success ? ["ok": true, "AXError": 0]
+        : ["ok": false, "AXError": result.rawValue, "error": "\"\(wanted)\" could not be chosen (AXError \(result.rawValue))"])
 }
 
 func handleUIAction(args: [String]) {
@@ -579,17 +638,26 @@ func handleUIAction(args: [String]) {
         }
         element = children[part]
     }
+    // A press can open a modal question and then only returns once that is answered. The caller looks
+    // at what is open, so do not wait for it.
+    AXUIElementSetMessagingTimeout(element, 1)
     let result: AXError
     switch args[1] {
     case "select": result = AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
     case "focus": result = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     case "set" where args.count == 3: result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, args[2] as CFString)
+    case "choose" where args.count == 3: choose(element, args[2]); return
+    case "set-date" where args.count == 3:
+        guard let date = ISO8601DateFormatter().date(from: args[2]) else { printJSON(["ok": false, "error": "Not a date: \(args[2])"]); return }
+        result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, date as CFDate)
     case "close" where isMainWindow(element):
         printJSON(["ok": false, "error": "That is the simulator itself; use terminate_simulator."]); return
     case "close": result = closeWindow(element)
     case "AXPress", "AXConfirm", "AXIncrement", "AXDecrement": result = AXUIElementPerformAction(element, args[1] as CFString)
     default: printJSON(["ok": false, "error": "Unsupported action"]); return
     }
+    let pressed = ["close", "AXPress", "AXConfirm"].contains(args[1])
+    if pressed && result == .cannotComplete { printJSON(["ok": true, "AXError": result.rawValue, "pending": true]); return }
     printJSON(result == .success ? ["ok": true, "AXError": 0]
         : ["ok": false, "AXError": result.rawValue, "error": "The element refused \(args[1]) (AXError \(result.rawValue))"])
 }

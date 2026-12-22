@@ -23,12 +23,37 @@ public class SimulatorFixture : Form {
         var memory = new MenuItem("View Memory");
         // No owner, so Windows may call this one the main window.
         memory.Click += delegate { Message("Active Memory", "Peak Memory: 13.6kB").Show(); };
+        var battery = new MenuItem("Set Battery Status");
+        battery.Click += delegate { EditBattery(); };
         return new MainMenu(new[] {
             new MenuItem("&File", new[] { memory }),
-            new MenuItem("&Settings", new[] { new MenuItem("BLE", new[] { notConnected, connected }), new MenuItem("-"), quiet }),
+            new MenuItem("&Settings", new[] { new MenuItem("BLE", new[] { notConnected, connected }), new MenuItem("-"), quiet, battery }),
             new MenuItem("S&imulation", new[] { new MenuItem("Complications") { Enabled = false } }),
             new MenuItem("&Help", new[] { new MenuItem("About") }),
         });
+    }
+    // Afterwards it says what the program received, which is not always what the controls show.
+    void EditBattery() {
+        var form = new Form { Text = "Set Battery Status", Width = 460, Height = 230 };
+        var percent = new NumericUpDown { DecimalPlaces = 1, Maximum = 100, Value = 50 };
+        var charging = new CheckBox { Width = 20 };
+        var kind = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        kind.Items.AddRange(new object[] { "Temporal Event", "Sleep Event", "Wake Event" });
+        kind.SelectedIndex = 0;
+        string chosen = "none";
+        kind.SelectedIndexChanged += delegate { chosen = (string)kind.SelectedItem; };
+        var date = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm:ss", Value = new DateTime(2020, 1, 31, 10, 0, 0) };
+        var row = 0;
+        foreach (var field in new[] { Tuple.Create("Battery Percentage:", (Control)percent), Tuple.Create("Battery Charging:", (Control)charging), Tuple.Create("Event Type:", (Control)kind), Tuple.Create("Date:", (Control)date) }) {
+            form.Controls.Add(new Label { Text = field.Item1, AutoSize = true, Left = 10, Top = 13 + row * 30 });
+            field.Item2.Left = 160; field.Item2.Top = 10 + row * 30; if (field.Item2 != charging) field.Item2.Width = 200;
+            form.Controls.Add(field.Item2); row++;
+        }
+        var ok = new Button { Text = "OK", Left = 160, Top = 140, DialogResult = DialogResult.OK };
+        form.Controls.Add(ok);
+        form.Controls.Add(new Button { Text = "Cancel", Left = 250, Top = 140, DialogResult = DialogResult.Cancel });
+        if (form.ShowDialog(this) != DialogResult.OK) return;
+        Message("Received", String.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:0.0} {1} {2} {3:yyyy-MM-dd HH:mm:ss}", percent.Value, charging.Checked, chosen, date.Value)).Show();
     }
     static Form Message(string title, string text) {
         var form = new Form { Text = title, Width = 300, Height = 160 };

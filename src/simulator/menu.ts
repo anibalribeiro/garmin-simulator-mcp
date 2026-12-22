@@ -1,5 +1,6 @@
 import { runBridgeCommand } from "./bridge.js";
 import { describeDialog, listDialogs, native, sleep, type Native, type SimulatorDialog } from "./dialogs.js";
+import { matchTitle, normalTitle } from "./match.js";
 
 export interface MenuItem {
   path: string[];
@@ -9,7 +10,6 @@ export interface MenuItem {
 }
 
 const TRIES = 3;
-const normal = (title: string) => title.replace(/[-\s]+/g, " ").trim().toLowerCase();
 const samePath = (a: string[], b: string[]) => a.length === b.length && a.every((title, i) => title === b[i]);
 const childrenOf = (items: MenuItem[], parent: string[]) =>
   items.filter((item) => item.path.length === parent.length + 1 && samePath(item.path.slice(0, -1), parent));
@@ -24,15 +24,14 @@ export async function listMenu(run: Native = runBridgeCommand): Promise<MenuItem
  * if exactly one item has it, so "Connected" never becomes "Not Connected".
  */
 export function resolveMenuItem(items: MenuItem[], path: string[]): MenuItem {
-  const wanted = path.flatMap((part) => part.split(">")).map(normal).filter(Boolean);
+  const wanted = path.flatMap((part) => part.split(">")).map(normalTitle).filter(Boolean);
   if (!wanted.length) throw new Error("The menu path is empty.");
   let found: MenuItem | undefined;
   for (const title of wanted) {
     const parent: string[] = found?.path ?? [];
     const where = parent.length ? parent.join(" > ") : "the simulator's menu bar";
     const choices = childrenOf(items, parent);
-    const exact = choices.filter((item) => normal(item.path.at(-1)!) === title);
-    const matches = exact.length ? exact : choices.filter((item) => normal(item.path.at(-1)!).includes(title));
+    const matches = matchTitle(choices, title, (item) => item.path.at(-1)!);
     const names = (list: MenuItem[]) => list.map((item) => item.path.at(-1)).join(", ");
     if (!matches.length) throw new Error(`"${title}" was not found in ${where}. Available: ${names(choices) || "nothing"}.`);
     if (matches.length > 1) throw new Error(`"${title}" matches several items in ${where}: ${names(matches)}. Use the full title.`);

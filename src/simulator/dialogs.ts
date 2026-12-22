@@ -34,7 +34,7 @@ export async function native(run: Native, args: string[]): Promise<any> {
   return result;
 }
 
-const isWindow = (node: UiNode) => /Window|Sheet/.test(node.AXRole ?? "");
+export const isWindow = (node: UiNode) => /Window|Sheet/.test(node.AXRole ?? "");
 const isText = (node: UiNode) => node.AXRole === "AXStaticText" || node.AXRole === "ControlType.Text";
 
 /** The static texts in a window, in order, leaving out windows opened from it. */
@@ -56,18 +56,29 @@ export function describeDialog({ title, text }: SimulatorDialog): string {
   return `"${title || "untitled"}"${text.length ? `: ${text.join(" ").slice(0, 400)}` : ""}`;
 }
 
+/** A dialog that wants an answer: what it says and the buttons it offers. */
+function describeQuestion(dialog: SimulatorDialog): string {
+  const buttons = (dialog.node.children ?? []).filter((node) => /Button$/.test(node.AXRole ?? "") && node.AXTitle).map((node) => node.AXTitle);
+  return describeDialog(dialog) + (buttons.length ? ` (buttons: ${buttons.join(", ")})` : "");
+}
+
 /** Closes a dialog without applying anything, and makes sure it is gone. */
 export async function closeDialog(dialog: SimulatorDialog, run: Native = runBridgeCommand): Promise<void> {
   // Paths shift when any window closes, so look it up again. Its title identifies it, as its
   // text may keep changing; an untitled warning is identified by what it says.
   const identity = (other: SimulatorDialog) => other.title || other.text.join("\n");
-  const same = async () => (await listDialogs(run)).filter((other) => identity(other) === identity(dialog));
-  const [current, ...others] = await same();
+  const isSame = (other: SimulatorDialog) => identity(other) === identity(dialog);
+  const before = await listDialogs(run);
+  const [current, ...others] = before.filter(isSame);
   if (!current) return;
-  await native(run, ["ui-action", current.node.path.join("."), "close"]);
-  for (let i = 0; i < 20; i++) {
-    if ((await same()).length <= others.length) return;
+  const answer = await run(["ui-action", current.node.path.join("."), "close"]);
+  if (answer?.ok === false) throw new Error(`The dialog did not close: ${describeQuestion(current)}. ${answer.error ?? ""}`.trim());
+  let question: SimulatorDialog | undefined;
+  for (let i = 0; i < 20 && !question; i++) {
+    const open = await listDialogs(run);
+    if (open.filter(isSame).length <= others.length) return;
+    question = open.find((other) => !before.some((old) => identity(old) === identity(other)));
     await sleep(100);
   }
-  throw new Error(`The dialog did not close: ${describeDialog(dialog)}.`);
+  throw new Error(`The dialog did not close: ${describeDialog(dialog)}.${question ? ` The simulator asks: ${describeQuestion(question)}.` : ""}`);
 }

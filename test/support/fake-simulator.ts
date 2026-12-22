@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { UiNode } from "../../src/simulator/dialogs.js";
 import type { MenuItem } from "../../src/simulator/menu.js";
 
@@ -35,6 +36,23 @@ export class FakeSimulator {
     return rest.reduce((node, index) => node.children!.find((child) => child.path.at(-1) === index)!, this.dialogs.find((dialog) => dialog.path[0] === first)!);
   }
 
+  /** What each pop-up or list offers, by its path. */
+  choices: Record<string, string[]> = {};
+
+  private act(node: UiNode, action: string, value: string): { ok: boolean; error?: string; choices?: string[] } {
+    if (action === "set" || action === "set-date") node.AXValue = value;
+    if (action === "choose") {
+      const choices = this.choices[node.path.join(".")] ?? [];
+      if (!choices.includes(value)) return { ok: false, error: `"${value}" is not offered`, choices };
+      node.AXValue = value;
+    }
+    if (action === "AXPress" && /CheckBox/.test(node.AXRole ?? "")) node.AXValue = Number(node.AXValue) ? 0 : 1;
+    if (action === "AXPress" && /^(OK|Cancel)$/.test(node.AXTitle ?? "")) {
+      this.dialogs = this.dialogs.filter((dialog) => dialog.path[0] !== node.path[0]).map(renumber);
+    }
+    return { ok: true };
+  }
+
   run = async (args: string[]): Promise<any> => {
     this.calls.push(args);
     switch (args[0]) {
@@ -60,7 +78,7 @@ export class FakeSimulator {
           return { ok: true };
         }
         this.onAction(node, args[2], args[3]);
-        return { ok: true };
+        return this.act(node, args[2], args[3]);
       }
       default: throw new Error(`Unexpected native command: ${args.join(" ")}`);
     }
@@ -85,6 +103,8 @@ export const REAL_MENU: Entry[] = [
   { path: ["File", "View Memory"] },
   { path: ["File", "View Screen Heat Map"] },
   { path: ["Settings", "Set User Profile"] },
+  { path: ["Simulation", "Background Events"] },
+  { path: ["Simulation", "Time Simulation"] },
   { path: ["Settings", "Set Battery Status"] },
   { path: ["Settings", "Units Display", "Statute"], kind: "radio", checked: true },
   { path: ["Settings", "Units Display", "Metric"], kind: "radio" },
@@ -98,3 +118,17 @@ export const REAL_MENU: Entry[] = [
   { path: ["Simulation", "Activity Data"] },
   { path: ["Simulation", "Complications"], enabled: false },
 ];
+
+/** Dialogs recorded from the real simulator on macOS. */
+const RECORDED: Record<string, UiNode> = JSON.parse(readFileSync(new URL("../fixtures/dialogs-macos.json", import.meta.url), "utf8"));
+export const recorded = (name: string): UiNode => structuredClone(RECORDED[name]);
+
+/** The same dialog as Windows UI Automation would describe it: other roles, and labels named by their title. */
+export function onWindows(node: UiNode): UiNode {
+  const roles: Record<string, string> = { AXWindow: "Window", AXStaticText: "Text", AXTextField: "Edit", AXTextArea: "Document", AXCheckBox: "CheckBox",
+    AXPopUpButton: "ComboBox", AXComboBox: "ComboBox", AXButton: "Button", AXTable: "List", AXRow: "ListItem", AXIncrementor: "Spinner" };
+  const date = node.AXRole === "AXDateTimeArea";
+  const converted: UiNode = { ...node, AXRole: `ControlType.${date ? "Pane" : roles[node.AXRole!] ?? "Pane"}`, ...(date ? { className: "SysDateTimePick32" } : {}) };
+  if (node.AXRole === "AXStaticText") Object.assign(converted, { AXTitle: node.AXValue, AXValue: undefined });
+  return { ...converted, children: node.children?.map(onWindows) };
+}

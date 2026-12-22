@@ -34,6 +34,7 @@ import {
   handleSetGlanceMode,
   handleTriggerMenuAction,
 } from "./tools/environment.js";
+import { handleEditDialog, handleTriggerBackgroundEvent } from "./tools/settings.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { defaultSession, defineTool, holdMs, timeoutMs, waitMs, type Session, type ToolMode, type ToolResult } from "./tools/define.js";
 import { VERSION } from "./version.js";
@@ -507,6 +508,28 @@ export function createServer(session: Session = defaultSession): McpServer {
         ),
     },
     async (args) => handleTriggerMenuAction(args)
+  );
+
+  tool("simulator",
+    "edit_simulator_dialog",
+    "Open a simulator dialog from the menu, set its fields by label, check the values and press OK. Fields can be text, numbers, tick boxes, pop-ups and dates. A wrong label or choice lists the ones available. dialogOpen: true means the dialog is still open. Examples: Settings > Set Weather, Set User Profile, Set Position; Simulation > Activity Monitoring > Set Activity Monitor Info.",
+    {
+      menu_path: z.array(z.string()).min(1).describe('Menu path that opens the dialog, e.g. ["Settings", "Set Weather"]'),
+      fields: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+        .describe('Values by label, e.g. {"Condition": "Rain", "Temperature (C)": 21}. Dates as 2026-03-04T05:06:00. Several fields behind one label: values separated by commas'),
+      button: z.string().optional().describe("Button to press afterwards (default: OK, or Apply if there is no OK)"),
+    },
+    async (args) => handleEditDialog(args)
+  );
+
+  tool("simulator",
+    "trigger_background_event",
+    "Send a background event to an app, as Simulation > Background Events does: e.g. Temporal Event, Sleep Event, Wake Event, Step Goal Event. An unknown event lists the ones this simulator offers.",
+    {
+      event: z.string().describe('Event type, e.g. "Temporal Event"'),
+      app: z.string().optional().describe("Name of the app to send it to (default: the one the dialog shows)"),
+    },
+    async (args) => handleTriggerBackgroundEvent(args)
   );
 
   tool("simulator", 

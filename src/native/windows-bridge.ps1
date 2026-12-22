@@ -96,6 +96,60 @@ public static class GarminWin {
      ListMenu(window, submenu, path, items);
    }
  }
+ [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] private static extern IntPtr SendText(IntPtr h, uint message, IntPtr w, System.Text.StringBuilder l);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] private static extern IntPtr SendNumber(IntPtr h, uint message, IntPtr w, IntPtr l);
+ [DllImport("user32.dll", EntryPoint="GetParent")] private static extern IntPtr ParentOf(IntPtr h);
+ [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr h);
+ public static string[] ComboChoices(IntPtr combo) {
+   var choices = new string[Math.Max(0, SendNumber(combo, 0x146, IntPtr.Zero, IntPtr.Zero).ToInt32())]; // CB_GETCOUNT
+   for (int i = 0; i < choices.Length; i++) {
+     var text = new System.Text.StringBuilder(SendNumber(combo, 0x149, new IntPtr(i), IntPtr.Zero).ToInt32() + 1); // CB_GETLBTEXTLEN
+     SendText(combo, 0x148, new IntPtr(i), text); // CB_GETLBTEXT
+     choices[i] = text.ToString();
+   }
+   return choices;
+ }
+ // Selecting by message tells the program nothing, so the notices a click would send follow.
+ public static void ChooseCombo(IntPtr combo, int index) {
+   SendNumber(combo, 0x14E, new IntPtr(index), IntPtr.Zero); // CB_SETCURSEL
+   UIntPtr result;
+   foreach (int notice in new[] { 9, 1 }) // CBN_SELENDOK, CBN_SELCHANGE
+     SendMessageTimeout(ParentOf(combo), 0x111, new UIntPtr((uint)((notice << 16) | (GetDlgCtrlID(combo) & 0xFFFF))), combo, 2, 1000, out result);
+ }
+
+ [StructLayout(LayoutKind.Sequential)] public struct SYSTEMTIME { public ushort Year, Month, DayOfWeek, Day, Hour, Minute, Second, Milliseconds; }
+ [DllImport("kernel32.dll", SetLastError=true)] private static extern IntPtr OpenProcess(uint access, bool inherit, uint process);
+ [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
+ [DllImport("kernel32.dll")] private static extern IntPtr VirtualAllocEx(IntPtr process, IntPtr address, UIntPtr size, uint type, uint protect);
+ [DllImport("kernel32.dll")] private static extern bool VirtualFreeEx(IntPtr process, IntPtr address, UIntPtr size, uint type);
+ [DllImport("kernel32.dll")] private static extern bool WriteProcessMemory(IntPtr process, IntPtr address, ref SYSTEMTIME value, UIntPtr size, IntPtr written);
+ [DllImport("kernel32.dll")] private static extern bool ReadProcessMemory(IntPtr process, IntPtr address, out SYSTEMTIME value, UIntPtr size, IntPtr read);
+ // A date picker reads and writes its date through a pointer, which must be valid in its own process.
+ private static bool DateMessage(IntPtr picker, uint message, ref SYSTEMTIME value) {
+   uint owner; GetWindowThreadProcessId(picker, out owner);
+   IntPtr process = OpenProcess(0x38, false, owner); // PROCESS_VM_OPERATION | READ | WRITE
+   if (process == IntPtr.Zero) return false;
+   var size = new UIntPtr(16); IntPtr memory = VirtualAllocEx(process, IntPtr.Zero, size, 0x3000, 4);
+   try {
+     if (memory == IntPtr.Zero || !WriteProcessMemory(process, memory, ref value, size, IntPtr.Zero)) return false;
+     bool reading = message == 0x1001;
+     long result = SendNumber(picker, message, IntPtr.Zero, memory).ToInt64(); // GDT_VALID is 0
+     return reading ? result == 0 && ReadProcessMemory(process, memory, out value, size, IntPtr.Zero) : result != 0;
+   } finally {
+     if (memory != IntPtr.Zero) VirtualFreeEx(process, memory, UIntPtr.Zero, 0x8000);
+     CloseHandle(process);
+   }
+ }
+ public static string GetDate(IntPtr picker) {
+   var v = new SYSTEMTIME();
+   if (!DateMessage(picker, 0x1001, ref v) || v.Year == 0) return ""; // DTM_GETSYSTEMTIME
+   return new DateTime(v.Year, v.Month, v.Day, v.Hour, v.Minute, v.Second, DateTimeKind.Local).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");
+ }
+ public static bool SetDate(IntPtr picker, string iso) {
+   DateTime d = DateTime.Parse(iso, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal).ToLocalTime();
+   var v = new SYSTEMTIME { Year = (ushort)d.Year, Month = (ushort)d.Month, DayOfWeek = (ushort)d.DayOfWeek, Day = (ushort)d.Day, Hour = (ushort)d.Hour, Minute = (ushort)d.Minute, Second = (ushort)d.Second };
+   return DateMessage(picker, 0x1002, ref v); // DTM_SETSYSTEMTIME
+ }
  public static bool PressMenu(IntPtr window, string[] path) {
    IntPtr menu = GetMenu(window); int index = -1;
    for (int depth = 0; depth < path.Length; depth++) {
@@ -206,7 +260,11 @@ function tree($el,$route,$depth,$max) {
   $node=@{path=@($route); AXRole=$info.ControlType.ProgrammaticName; AXTitle=$info.Name; AXIdentifier=$info.AutomationId; AXEnabled=$info.IsEnabled; className=$info.ClassName; childCount=$kids.Count}
   $box=$info.BoundingRectangle; if (!$box.IsEmpty) { $node.AXFrame=@{x=$box.X; y=$box.Y; width=$box.Width; height=$box.Height} }
   $pattern=$null
-  if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) { $node.AXValue=$pattern.Current.Value }
+  if ($info.ClassName -match 'SysDateTimePick32') { $node.AXValue=[GarminWin]::GetDate([IntPtr]$info.NativeWindowHandle) }
+  elseif ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern,[ref]$pattern)) {
+    $node.AXValue=[string]($pattern.Current.GetSelection() | Select-Object -First 1 | ForEach-Object { $_.Current.Name })
+  }
+  elseif ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) { $node.AXValue=$pattern.Current.Value }
   elseif ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)) { $node.AXValue=[int]($pattern.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) }
   if ($depth -lt $max -and $script:count -lt 5000) { $nodes=@(); for ($i=0; $i -lt $kids.Count -and $script:count -lt 5000; $i++) { $nodes += (tree $kids[$i] ($route + $i) ($depth+1) $max) }; $node.children=$nodes } elseif ($kids.Count) { $node.truncated=$true }; return $node
 }
@@ -239,6 +297,15 @@ function run {
   output @{ok=$true; pid=$p.Id; tree=@{path=@(); AXRole='Application'; childCount=$windows.Count; children=$nodes}}
  }
  'ui-action' { $process=win; $el=elementAt $process $a[1]; switch ($a[2]) { 'focus' { $el.SetFocus() } 'select' { $el.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } 'set' { $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue([string]$a[3]) } { $_ -in 'AXPress','AXConfirm' } { invokeElement $el } { $_ -in 'AXIncrement','AXDecrement' } { $p=$el.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern); $delta=$p.Current.SmallChange; if ($_ -eq 'AXDecrement') { $delta=-$delta }; $p.SetValue([Math]::Max($p.Current.Minimum,[Math]::Min($p.Current.Maximum,$p.Current.Value+$delta))) } 
+  'choose' {
+   $handle=[IntPtr]$el.Current.NativeWindowHandle; $combo=$el.Current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox
+   $items=if ($combo) { @() } else { @((children $el) | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ListItem }) }
+   $choices=if ($combo) { @([GarminWin]::ComboChoices($handle)) } else { @($items | ForEach-Object { $_.Current.Name }) }
+   $index=[Array]::IndexOf([string[]]$choices,[string]$a[3])
+   if ($index -lt 0) { output @{ok=$false; error="""$($a[3])"" is not one of the choices"; choices=$choices}; return }
+   if ($combo) { [GarminWin]::ChooseCombo($handle,$index) } else { $items[$index].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+  }
+  'set-date' { if (![GarminWin]::SetDate([IntPtr]$el.Current.NativeWindowHandle,$a[3])) { throw 'The date could not be set' } }
   'close' {
    $handle=[IntPtr]$el.Current.NativeWindowHandle
    if ($handle -eq [IntPtr]::Zero -or $handle -eq $process.Watch) { throw 'Only a dialog can be closed; use terminate_simulator for the simulator itself' }

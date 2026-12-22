@@ -3,15 +3,19 @@
 param([string]$EncodedArgs, [string]$SimulatorPath)
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object System.Text.UTF8Encoding $false
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, UIAutomationClientsideProviders, System.Drawing, Accessibility
-# PowerShell does not load the providers for standard Windows controls by itself. Without them
-# every label, button and field is a plain "Pane" with no value.
-$providers = [AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq 'UIAutomationClientsideProviders' } | Select-Object -First 1
-[System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($providers.GetName())
-Add-Type -ReferencedAssemblies ([Accessibility.IAccessible].Assembly.Location) -TypeDefinition @'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, UIAutomationProvider, System.Drawing, Accessibility
+$references = [Accessibility.IAccessible], [System.Windows.Automation.AutomationElement], [System.Windows.Automation.ControlType],
+  [System.Windows.Automation.Provider.IRawElementProviderSimple] | ForEach-Object { $_.Assembly.Location }
+Add-Type -ReferencedAssemblies $references -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class GarminWin {
+ // Loads the providers for standard Windows controls. UI Automation does that by itself, but fails
+ // when the caller is a script, and then every label, button and field is a "Pane" with no value.
+ [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+ public static void LoadControlProviders() {
+   System.Windows.Automation.ClientSettings.RegisterClientSideProviders(new System.Windows.Automation.ClientSideProviderDescription[0]);
+ }
  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] private static extern uint GetLongPathName(string path, System.Text.StringBuilder value, uint size);
@@ -111,6 +115,7 @@ public static class GarminWin {
  [DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, UIntPtr e);
 }
 '@
+[GarminWin]::LoadControlProviders()
 if (![GarminWin]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][GarminWin]::SetProcessDPIAware() }
 # Each command answers once with `output`; the end of this script sends that answer.
 function output($v) { $script:answer = $v }

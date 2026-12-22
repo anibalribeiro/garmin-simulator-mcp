@@ -32,10 +32,17 @@ public class SimulatorFixture : Form {
             new MenuItem("&Help", new[] { new MenuItem("About") }),
         });
     }
+    // The simulator's number boxes are a text field with a pair of arrows beside it.
+    class Arrows : Control {
+        public Arrows() { SetStyle(ControlStyles.UserPaint, false); }
+        protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ClassName = "msctls_updown32"; return p; } }
+    }
     // Afterwards it says what the program received, which is not always what the controls show.
     void EditBattery() {
         var form = new Form { Text = "Set Battery Status", Width = 460, Height = 230 };
-        var percent = new NumericUpDown { DecimalPlaces = 1, Maximum = 100, Value = 50 };
+        var percent = new TextBox { Text = "50.0" };
+        var arrows = new Arrows { Left = 362, Top = 10, Width = 16, Height = 20 };
+        form.Controls.Add(arrows);
         var charging = new CheckBox { Width = 20 };
         var kind = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         kind.Items.AddRange(new object[] { "Temporal Event", "Sleep Event", "Wake Event" });
@@ -53,7 +60,7 @@ public class SimulatorFixture : Form {
         form.Controls.Add(ok);
         form.Controls.Add(new Button { Text = "Cancel", Left = 250, Top = 140, DialogResult = DialogResult.Cancel });
         if (form.ShowDialog(this) != DialogResult.OK) return;
-        Message("Received", String.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:0.0} {1} {2} {3:yyyy-MM-dd HH:mm:ss}", percent.Value, charging.Checked, chosen, date.Value)).Show();
+        Message("Received", String.Format(System.Globalization.CultureInfo.InvariantCulture, "{0} {1} {2} {3:yyyy-MM-dd HH:mm:ss}", percent.Text, charging.Checked, chosen, date.Value)).Show();
     }
     static Form Message(string title, string text) {
         var form = new Form { Text = title, Width = 300, Height = 160 };

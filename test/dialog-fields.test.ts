@@ -48,18 +48,16 @@ for (const [platform, shape] of [["macOS", (node: UiNode) => node], ["Windows", 
   });
 }
 
-test("Windows: a number box and a tick box named after its label count once", () => {
+test("Windows: the arrows of a number box are not a field, and a tick box named after its label counts once", () => {
   const frame = (x: number, y: number, width: number) => ({ x, y, width, height: 20 });
   const window: UiNode = { path: [1], AXRole: "ControlType.Window", AXTitle: "Battery", AXFrame: { x: 0, y: 0, width: 400, height: 200 }, children: [
-    { path: [1, 0], AXRole: "ControlType.Text", AXTitle: "Percentage:", AXFrame: frame(10, 40, 80) },
-    { path: [1, 1], AXRole: "ControlType.Spinner", className: "WindowsForms10.EDIT.app", AXValue: "50.0", AXFrame: frame(160, 40, 100) },
     { path: [1, 2], AXRole: "ControlType.Text", AXTitle: "Days:", AXFrame: frame(10, 70, 80) },
     { path: [1, 3], AXRole: "ControlType.Edit", className: "Edit", AXValue: "5.00", AXFrame: frame(160, 70, 100) },
     { path: [1, 4], AXRole: "ControlType.Spinner", className: "msctls_updown32", AXValue: 0, AXFrame: frame(262, 70, 16) },
     { path: [1, 5], AXRole: "ControlType.Text", AXTitle: "Charging:", AXFrame: frame(10, 100, 80) },
     { path: [1, 6], AXRole: "ControlType.CheckBox", AXTitle: "Charging:", AXValue: 0, AXFrame: frame(160, 100, 20) },
   ] };
-  assert.deepEqual(readDialogFields(window), { Percentage: 50, Days: 5, Charging: false });
+  assert.deepEqual(readDialogFields(window), { Days: 5, Charging: false });
   assert.equal(findControls(window, "Charging").length, 1);
 });
 

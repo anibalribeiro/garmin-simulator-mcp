@@ -128,8 +128,7 @@ export function onWindows(node: UiNode): UiNode {
   const roles: Record<string, string> = { AXWindow: "Window", AXStaticText: "Text", AXTextField: "Edit", AXTextArea: "Document", AXCheckBox: "CheckBox",
     AXPopUpButton: "ComboBox", AXComboBox: "ComboBox", AXButton: "Button", AXTable: "List", AXRow: "ListItem", AXIncrementor: "Spinner" };
   const date = node.AXRole === "AXDateTimeArea";
-  const converted: UiNode = { ...node, AXRole: `ControlType.${date ? "Pane" : roles[node.AXRole!] ?? "Pane"}`, ...(date ? { className: "SysDateTimePick32" } : {}),
-    ...(node.AXRole === "AXIncrementor" ? { className: "msctls_updown32" } : {}) };
+  const converted: UiNode = { ...node, AXRole: `ControlType.${date ? "Pane" : roles[node.AXRole!] ?? "Pane"}`, ...(date ? { className: "SysDateTimePick32" } : {}) };
   if (node.AXRole === "AXStaticText") Object.assign(converted, { AXTitle: node.AXValue, AXValue: undefined });
   return { ...converted, children: node.children?.map(onWindows) };
 }

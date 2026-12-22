@@ -20,8 +20,6 @@ const KINDS: Record<string, ControlKind> = {
 export function controlKind(node: UiNode): ControlKind {
   // Windows has no role for date pickers, only a class.
   if (/SysDateTimePick32/i.test(node.className ?? "")) return "date";
-  // Windows calls both a whole number box and just its pair of arrows a spinner.
-  if (node.AXRole === "ControlType.Spinner" && node.AXValue !== undefined && !/updown/i.test(node.className ?? "")) return "text";
   return KINDS[(node.AXRole ?? "").replace("ControlType.", "")] ?? "other";
 }
 

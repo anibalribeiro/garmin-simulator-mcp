@@ -34,6 +34,7 @@ import {
   handleSetGlanceMode,
   handleTriggerMenuAction,
 } from "./tools/environment.js";
+import { handleCheckAlwaysOn, handleMemoryUsage } from "./tools/watchface.js";
 import { changesSchema, handleEditDialog, handleGetSettings, handleSetSettings, handleTriggerBackgroundEvent } from "./tools/settings.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { defaultSession, defineTool, holdMs, timeoutMs, waitMs, type Session, type ToolMode, type ToolResult } from "./tools/define.js";
@@ -522,6 +523,23 @@ export function createServer(session: Session = defaultSession): McpServer {
     "Change simulator settings and check each one. Returns the values before and after, so they can be put back. Any warning the simulator shows is included and stays open.",
     { changes: changesSchema.describe('What to change, e.g. {"battery_percent": 15, "clock": "24h", "display_mode": "always_on"}') },
     async (args) => handleSetSettings(args)
+  );
+
+  tool("simulator",
+    "check_always_on",
+    "Check a watch face for always-on (AMOLED) use: switch to always-on mode, take a screenshot, read the simulator's burn-in warning and heat map, then put the display mode back. passed is true only if the simulator reports no burn-in. Watches without always-on answer supported: false.",
+    {
+      observe_ms: waitMs.optional().describe("How long to watch for the simulator's warning (default: 3000)"),
+      device_id: z.string().optional().describe("Garmin device ID (defaults to the watch on screen)"),
+    },
+    async (args) => handleCheckAlwaysOn(args)
+  );
+
+  tool("simulator",
+    "get_memory_usage",
+    "Read the running app's current and peak memory, its limit, and object counts from the simulator.",
+    {},
+    async () => handleMemoryUsage()
   );
 
   tool("simulator",
